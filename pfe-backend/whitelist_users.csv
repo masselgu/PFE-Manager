@@ -1,0 +1,12 @@
+full_name,email,code_apogee,role,responsibilities,filiere,department,is_active
+Amin Asselgui,asselguiamin94@gmail.com,,Admin,"[]",,,true
+Ahmed Benali,ahmed.benali@etudiant.ma,APO-2024-001,Student,"[]",Génie Informatique,Informatique,true
+Fatima Zahra,fatima.zahra@etudiant.ma,APO-2024-002,Student,"[]",Génie Informatique,Informatique,true
+Youssef Idrissi,youssef.idrissi@etudiant.ma,APO-2024-003,Student,"[]",Génie Civil,Génie,true
+Sara Moussaoui,sara.moussaoui@etudiant.ma,APO-2024-004,Student,"[]",Génie Civil,Génie,true
+Mohamed Tazi,mohamed.tazi@enseignant.ma,,Teacher,"[""Encadrant""]",Génie Informatique,Informatique,true
+Nadia Berrada,nadia.berrada@enseignant.ma,,Teacher,"[""Encadrant""]",Génie Civil,Génie,true
+Khalid Benchekroun,khalid.benchekroun@enseignant.ma,,Teacher,"[""Chef_Filiere""]",Génie Informatique,Informatique,true
+Amina Rachidi,amina.rachidi@enseignant.ma,,Teacher,"[""Chef_Filiere""]",Génie Civil,Génie,true
+Hassan El Ouali,hassan.elouali@enseignant.ma,,Teacher,"[""Chef_Departement""]",,Informatique,true
+Laila Benjelloun,laila.benjelloun@enseignant.ma,,Teacher,"[""Encadrant"", ""Chef_Filiere""]",Génie Informatique,Informatique,true
