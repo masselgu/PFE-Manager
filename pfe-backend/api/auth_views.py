@@ -7,6 +7,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.conf import settings
+from django.db.models import Q
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from rest_framework.authtoken.models import Token
@@ -301,23 +302,77 @@ class RegisterView(views.APIView):
         )
 
 
+def _authenticate_login(identifier: str, password: str):
+    """
+    Authenticate with academic email or legacy username (email / NumApogée).
+    """
+    ident = (identifier or '').strip()
+    if not ident or not password:
+        return None
+
+    user = authenticate(username=ident, password=password)
+    if user:
+        return user
+
+    email_lower = ident.lower()
+    if '@' in ident:
+        for candidate in User.objects.filter(email__iexact=email_lower):
+            user = authenticate(username=candidate.username, password=password)
+            if user:
+                return user
+
+    for candidate in User.objects.filter(Q(username__iexact=ident) | Q(username__iexact=email_lower)):
+        user = authenticate(username=candidate.username, password=password)
+        if user:
+            return user
+
+    # Student whitelist: login email maps to NumApogée username
+    try:
+        entry = WhitelistedUser.objects.get(email__iexact=email_lower, is_active=True)
+        if entry.code_apogee:
+            user = authenticate(username=entry.code_apogee, password=password)
+            if user:
+                return user
+    except WhitelistedUser.DoesNotExist:
+        pass
+
+    return None
+
+
 class LoginView(views.APIView):
     """
-    Login checks the whitelist to auto-sync permissions on every login.
-    Students login with NumApogee as username; teachers login with email as username.
+    Login with academic email + passcode.
+    Also supports legacy username (full email or NumApogée) for existing accounts.
     """
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
-        username = request.data.get('username')
+        identifier = (
+            request.data.get('email')
+            or request.data.get('username')
+            or ''
+        ).strip()
         password = request.data.get('password')
 
-        user = authenticate(username=username, password=password)
+        if not identifier or not password:
+            return Response(
+                {'error': 'Email and passcode are required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = _authenticate_login(identifier, password)
 
         if user is None:
-            if User.objects.filter(username=username).exists():
-                return Response({'error': 'Invalid password.'}, status=status.HTTP_401_UNAUTHORIZED)
-            return Response({'error': 'User not found.'}, status=status.HTTP_401_UNAUTHORIZED)
+            lookup = identifier.lower()
+            exists = User.objects.filter(
+                Q(email__iexact=lookup) | Q(username__iexact=lookup) | Q(username__iexact=identifier)
+            ).exists() or WhitelistedUser.objects.filter(email__iexact=lookup, is_active=True).exists()
+            if exists:
+                return Response({'error': 'Invalid passcode.'}, status=status.HTTP_401_UNAUTHORIZED)
+            return Response(
+                {'error': 'Account not found. Contact your administrator.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
 
         if not user.is_active:
             return Response(

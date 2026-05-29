@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
+import { AuthPageFrame } from "@/components/auth/AuthPageFrame";
 
 const ForgotPassword = () => {
   const [loading, setLoading] = useState(false);
@@ -26,19 +27,7 @@ const ForgotPassword = () => {
   };
 
   return (
-    <main className="relative min-h-screen w-full overflow-hidden">
-      <div className="pointer-events-none absolute -left-40 top-1/4 h-[500px] w-[500px] rounded-full bg-white/[0.04] blur-[140px]" />
-      <div className="pointer-events-none absolute -right-40 bottom-0 h-[500px] w-[500px] rounded-full bg-white/[0.03] blur-[140px]" />
-      <div
-        className="pointer-events-none absolute inset-0 opacity-[0.025]"
-        style={{
-          backgroundImage:
-            "linear-gradient(hsl(0 0% 100%) 1px, transparent 1px), linear-gradient(90deg, hsl(0 0% 100%) 1px, transparent 1px)",
-          backgroundSize: "64px 64px",
-        }}
-      />
-
-      <div className="relative z-10 flex min-h-screen items-center justify-center p-6 sm:p-12">
+    <AuthPageFrame>
         <section className="w-full max-w-md animate-fade-in">
           <div className="mb-8 flex items-center justify-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-border bg-secondary">
@@ -79,7 +68,7 @@ const ForgotPassword = () => {
                   <Button
                     type="submit"
                     disabled={loading}
-                    className="group h-12 w-full rounded-lg bg-foreground text-background text-sm font-medium tracking-wide transition-all duration-300 hover:bg-foreground/90 hover:shadow-glow-accent"
+                    className="group h-12 w-full rounded-lg bg-primary text-primary-foreground text-sm font-medium tracking-wide transition-all duration-300 hover:bg-primary/90 hover:shadow-glow-accent"
                   >
                     {loading ? "Sending link..." : (
                       <span className="inline-flex items-center gap-2">
@@ -118,8 +107,7 @@ const ForgotPassword = () => {
             </p>
           </div>
         </section>
-      </div>
-    </main>
+    </AuthPageFrame>
   );
 };
 

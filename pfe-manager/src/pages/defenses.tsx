@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
 import { Field, inputCls, Modal, SubmitBtn } from "@/components/pfe/Modal";
 import { useUser } from "@/context/UserContext";
+import { markNavSectionSeen, notifyNavBadgesUpdated } from "@/lib/navBadges";
 
 type DefStatus = "Scheduled" | "Not Scheduled" | "Done";
 const statusConfig: Record<DefStatus, { bg: string; text: string }> = {
@@ -205,6 +206,21 @@ export default function DefensesPage() {
     { label: "Not Scheduled", value: visibleDefenses.filter((d) => d.status === "Not Scheduled").length },
     { label: "Done",          value: visibleDefenses.filter((d) => d.status === "Done").length },
   ];
+
+  useEffect(() => {
+    if (!profile) return;
+    let seen: Defense[] = [];
+    if (!isAdmin && !isTeacher) {
+      seen = myTeam ? defenses.filter((d) => normStr(d.team) === normStr(myTeam.name)) : [];
+    } else if (isTeacher && !isAdmin) {
+      const myTeamNames = teacherOwnTeams.map((t: any) => normStr(t.name));
+      seen = defenses.filter((d) => myTeamNames.includes(normStr(d.team)));
+    } else {
+      seen = defenses;
+    }
+    markNavSectionSeen(profile, "defenses", seen);
+    notifyNavBadgesUpdated();
+  }, [profile, defenses, isAdmin, isTeacher, myTeam, teacherOwnTeams]);
 
   return (
     <DashboardLayout activePage="defenses">

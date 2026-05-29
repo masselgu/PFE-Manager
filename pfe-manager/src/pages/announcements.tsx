@@ -14,6 +14,7 @@ import {
   normalizeAudience,
   sortAnnouncementsNewestFirst,
 } from "@/lib/announcementVisibility";
+import { markNavSectionSeen, notifyNavBadgesUpdated } from "@/lib/navBadges";
 
 type Audience = "All Users" | "Students" | "Teachers" | "Admins" | string;
 
@@ -213,6 +214,15 @@ export default function AnnouncementsPage() {
 
   const pinned = visibleAnns.filter(a => a.pinned);
   const rest = visibleAnns.filter(a => !a.pinned);
+
+  useEffect(() => {
+    if (!profile) return;
+    const seen = sortAnnouncementsNewestFirst(
+      anns.filter((a) => canSeeAnnouncement(a, visibilityCtx))
+    );
+    markNavSectionSeen(profile, "announcements", seen);
+    notifyNavBadgesUpdated();
+  }, [profile, anns, isAdmin, isStudent, isTeacher, myTeam, teacherOwnTeams, teamsList]);
 
   function AnnCard({ a, isPinned }: { a: any; isPinned: boolean }) {
     const cfg = AC[a.audience] ?? { bg: "bg-surface", text: "text-muted-foreground" };

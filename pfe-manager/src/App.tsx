@@ -1,3 +1,4 @@
+import { ThemeProvider } from "next-themes";
 import { useState, useCallback } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
@@ -39,6 +40,7 @@ const App = () => {
     <>
       {showSplash && <SplashScreen onDone={handleSplashDone} />}
       <UserProvider>
+        <ThemeProvider attribute="class" defaultTheme="light" enableSystem storageKey="pfe-theme">
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
             <Toaster />
@@ -72,6 +74,7 @@ const App = () => {
             </BrowserRouter>
           </TooltipProvider>
         </QueryClientProvider>
+        </ThemeProvider>
       </UserProvider>
     </>
   );

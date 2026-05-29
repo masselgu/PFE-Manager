@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
 import { Field, inputCls, Modal, SubmitBtn } from "@/components/pfe/Modal";
 import { useUser } from "@/context/UserContext";
+import { markNavSectionSeen, notifyNavBadgesUpdated } from "@/lib/navBadges";
 
 type SubStatus = "Waiting" | "Accepted" | "Needs Revision";
 const statusConfig: Record<SubStatus, { bg: string; text: string; icon: React.ElementType }> = {
@@ -322,6 +323,21 @@ export default function SubmissionsPage() {
     { label: "Accepted", value: visibleSubs.filter(s => s.status === "Accepted").length, color: "text-success", bg: "bg-success/15" },
     { label: "Needs Revision", value: visibleSubs.filter(s => s.status === "Needs Revision").length, color: "text-destructive", bg: "bg-destructive/15" },
   ];
+
+  useEffect(() => {
+    if (!profile) return;
+    let seen: Submission[] = [];
+    if (!isAdmin && !isTeacher) {
+      seen = myTeam ? subs.filter((s) => normStr(s.team) === normStr(myTeam.name)) : [];
+    } else if (isTeacher && !isAdmin) {
+      const myTeamNames = teacherOwnTeams.map((t: any) => normStr(t.name));
+      seen = subs.filter((s) => myTeamNames.includes(normStr(s.team)));
+    } else {
+      seen = subs;
+    }
+    markNavSectionSeen(profile, "submissions", seen);
+    notifyNavBadgesUpdated();
+  }, [profile, subs, isAdmin, isTeacher, myTeam, teacherOwnTeams]);
 
   return (
     <DashboardLayout activePage="submissions">

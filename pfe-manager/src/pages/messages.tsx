@@ -6,6 +6,7 @@ import { fetchFromApi } from "@/api";
 import { resolveUserProfile, loadUserDirectory, type DirectoryUser } from "@/lib/userDirectory";
 import { matchesUserSearchQuery, startsWithSearch } from "@/lib/searchMatch";
 import { isAdminRole, isTeacherRole } from "@/lib/roles";
+import { markNavSectionSeen, notifyNavBadgesUpdated } from "@/lib/navBadges";
 import { useUser } from "@/context/UserContext";
 import { toast } from "sonner";
 
@@ -162,6 +163,12 @@ export default function MessagesPage() {
       window.dispatchEvent(new CustomEvent("pfe-messages-updated"));
     } catch { /* silent */ }
   }, []);
+
+  useEffect(() => {
+    if (!profile || messages.length === 0) return;
+    markNavSectionSeen(profile, "messages", messages);
+    notifyNavBadgesUpdated();
+  }, [profile, messages]);
 
   useEffect(() => {
     fetchMessages();

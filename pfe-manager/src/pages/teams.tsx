@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { fetchFromApi } from "@/api";
+import { fetchFromApi, asApiList } from "@/api";
 import { FileText, GraduationCap, Users, Pencil, Trash2, X } from "lucide-react";
 import type React from "react";
 import { toast } from "sonner";
@@ -38,6 +38,8 @@ function userInFiliere(u: { filiere?: string; filieres?: string[] }, targetFilie
 
 export default function TeamsPage() {
   const [teams, setTeams] = useState<Team[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState("");
   const [filieres, setFilieres] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
   const [editT, setEditT] = useState<Team | null>(null);
@@ -60,17 +62,46 @@ export default function TeamsPage() {
   const { profile } = useUser();
   const isAdmin = isAdminRole(profile?.role);
   const isEncadrant = isTeacherRole(profile?.role);
+  const isStudent = !isAdmin && !isEncadrant;
 
   const safeTeams = Array.isArray(teams) ? teams : [];
-  const filteredTeams = filterFiliere === "All" ? safeTeams : safeTeams.filter(t => t && t.filiere === filterFiliere);
-  const counts = { "Total": filteredTeams.length, Forming: filteredTeams.filter(t => t && t.status === "Forming").length, Active: filteredTeams.filter(t => t && t.status === "Active").length, Submitted: filteredTeams.filter(t => t && t.status === "Submitted").length };
+  const filteredTeams =
+    filterFiliere === "All"
+      ? safeTeams
+      : safeTeams.filter((t) => t && normStr(t.filiere) === normStr(filterFiliere));
+  const counts = {
+    Total: filteredTeams.length,
+    Forming: filteredTeams.filter((t) => t && t.status === "Forming").length,
+    Active: filteredTeams.filter((t) => t && t.status === "Active").length,
+    Submitted: filteredTeams.filter((t) => t && t.status === "Submitted").length,
+  };
+
+  async function loadTeams() {
+    setLoading(true);
+    setFetchError("");
+    try {
+      const data = await fetchFromApi("/teams/");
+      setTeams(asApiList<Team>(data));
+    } catch (err: unknown) {
+      setTeams([]);
+      setFetchError(err instanceof Error ? err.message : "Failed to fetch teams");
+      toast.error("Failed to fetch teams");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
-    fetchFromApi("/teams/").then(d => setTeams(asApiList(d))).catch(() => toast.error("Failed to fetch teams"));
-    fetchFromApi("/filieres/").then(d => {
-      const names = Array.isArray(d) ? d.map((f: any) => f.name || f).filter(Boolean) : [];
-      setFilieres(names);
-    }).catch(() => { });
+    if (!profile) return;
+    loadTeams();
+    fetchFromApi("/filieres/")
+      .then((d) => {
+        const names = asApiList<{ name?: string }>(d)
+          .map((f) => f.name || "")
+          .filter(Boolean);
+        setFilieres(names);
+      })
+      .catch(() => {});
 
     loadUserDirectory(fetchFromApi, {
       role: profile?.role,
@@ -78,14 +109,16 @@ export default function TeamsPage() {
       filieres: profile?.filieres,
       email: profile?.email,
       name: profile?.name,
-    }).then(setUserDirectory).catch(() => {});
+    })
+      .then(setUserDirectory)
+      .catch(() => {});
 
     Promise.all([
       fetchFromApi("/auth/whitelist/").catch(() => []),
       fetchFromApi("/auth/users/").catch(() => []),
     ]).then(([wl, us]) => {
-      const whitelist: any[] = Array.isArray(wl) ? wl : [];
-      const usersList: any[] = Array.isArray(us) ? us : [];
+      const whitelist = asApiList<any>(wl);
+      const usersList = asApiList<any>(us);
 
       const map = new Map<string, any>();
 
@@ -455,7 +488,7 @@ export default function TeamsPage() {
         <label htmlFor="filiere-filter" className="text-sm font-semibold text-dashboard-foreground">Filière:</label>
         <select
           id="filiere-filter"
-          className="rounded-lg border border-border/60 bg-dashboard-card px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none transition hover:border-border focus:border-chart-3 focus:ring-1 focus:ring-chart-3/50"
+          className="rounded-lg border border-border/60 bg-dashboard-card px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none transition hover:border-border focus:border-primary focus:ring-1 focus:ring-primary/30"
           value={filterFiliere}
           onChange={(e) => setFilterFiliere(e.target.value)}
           disabled={!isAdmin && !!myFiliere}
@@ -463,22 +496,79 @@ export default function TeamsPage() {
           {isAdmin || !myFiliere ? (
             <>
               <option value="All">All Filières</option>
-              {filieres.map(f => <option key={f} value={f}>{f}</option>)}
+              {filieres.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
             </>
           ) : (
             <option value={myFiliere}>{myFiliere}</option>
           )}
         </select>
+        {isEncadrant && (
+          <p className="text-xs text-muted-foreground">Showing teams you supervise</p>
+        )}
+        {isStudent && !userInTeam && (
+          <p className="text-xs text-muted-foreground">Browse teams in your filière or create one</p>
+        )}
       </div>
 
-      <section className="mb-7 grid gap-3 grid-cols-2 xl:grid-cols-4">
+      <section className="mb-7 grid grid-cols-2 gap-3 xl:grid-cols-4">
         {Object.entries(counts).map(([label, value]) => (
           <article key={label} className="flex items-center gap-3 rounded-xl border border-border/60 bg-dashboard-card p-4 shadow-sm">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-chart-3/15"><Users className="h-4 w-4 text-chart-3" /></div>
-            <div><p className="text-xl font-bold">{value}</p><p className="text-xs text-muted-foreground">{label}</p></div>
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10">
+              <Users className="h-4 w-4 text-primary" />
+            </div>
+            <div>
+              <p className="text-xl font-bold">{value}</p>
+              <p className="text-xs text-muted-foreground">{label}</p>
+            </div>
           </article>
         ))}
       </section>
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-20 text-muted-foreground">
+          <span className="h-5 w-5 animate-spin rounded-full border-2 border-muted border-t-primary" />
+          Loading teams…
+        </div>
+      ) : fetchError ? (
+        <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-10 text-center">
+          <p className="font-semibold text-destructive">Could not load teams</p>
+          <p className="mt-2 text-sm text-muted-foreground">{fetchError}</p>
+          <button
+            type="button"
+            onClick={loadTeams}
+            className="mt-4 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
+          >
+            Retry
+          </button>
+        </div>
+      ) : filteredTeams.length === 0 ? (
+        <div className="rounded-xl border border-border/60 bg-dashboard-card p-12 text-center">
+          <Users className="mx-auto mb-3 h-10 w-10 text-muted-foreground/40" />
+          <p className="text-lg font-semibold text-dashboard-foreground">No teams found</p>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {isAdmin
+              ? "Create a team to get started."
+              : isEncadrant
+                ? "No teams are assigned to you yet. Ask an administrator to assign encadrant."
+                : userInTeam
+                  ? "Your team is not visible for the selected filière filter."
+                  : "Create a team or wait for an invitation from classmates."}
+          </p>
+          {canAddTeam && (
+            <button
+              type="button"
+              onClick={openAdd}
+              className="mt-5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
+            >
+              Add Team
+            </button>
+          )}
+        </div>
+      ) : (
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {[...filteredTeams].sort((a, b) => {
           const aIsMy = a && Array.isArray(a.members) && a.members.includes(profile?.name || "");
@@ -564,6 +654,7 @@ export default function TeamsPage() {
           );
         })}
       </section>
+      )}
       <Modal open={open} onClose={() => setOpen(false)} title="Add Team"><form onSubmit={handleAdd}>{AddFormFields}<SubmitBtn label="Add Team" /></form></Modal>
       <Modal open={!!editT} onClose={() => setEditT(null)} title={`Edit: ${editT?.name ?? ""}`}><form onSubmit={handleEdit}>{EditFormFields}<SubmitBtn label="Save Changes" /></form></Modal>
       <Modal open={!!assignTarget} onClose={() => setAssignTarget(null)} title={`Assign Encadrant — ${assignTarget?.name ?? ""}`}>

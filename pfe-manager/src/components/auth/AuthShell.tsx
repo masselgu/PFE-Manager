@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { GraduationCap } from "lucide-react";
 import type { ReactNode } from "react";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 type AuthShellProps = {
   children: ReactNode;
@@ -9,17 +10,13 @@ type AuthShellProps = {
 
 export function AuthShell({ children, footer }: AuthShellProps) {
   return (
-    <main className="relative min-h-screen w-full overflow-hidden">
-      <div className="pointer-events-none absolute -left-40 top-1/4 h-[500px] w-[500px] rounded-full bg-white/[0.04] blur-[140px]" />
-      <div className="pointer-events-none absolute -right-40 bottom-0 h-[500px] w-[500px] rounded-full bg-white/[0.03] blur-[140px]" />
-      <div
-        className="pointer-events-none absolute inset-0 opacity-[0.025]"
-        style={{
-          backgroundImage:
-            "linear-gradient(hsl(0 0% 100%) 1px, transparent 1px), linear-gradient(90deg, hsl(0 0% 100%) 1px, transparent 1px)",
-          backgroundSize: "64px 64px",
-        }}
-      />
+    <main className="relative min-h-screen w-full overflow-hidden bg-background">
+      <div className="pointer-events-none absolute inset-0 auth-grid opacity-70" />
+      <div className="pointer-events-none absolute -left-32 top-1/4 h-80 w-80 rounded-full auth-blob blur-[100px]" />
+      <div className="pointer-events-none absolute -right-32 bottom-0 h-80 w-80 rounded-full auth-blob blur-[100px]" />
+      <div className="absolute right-4 top-4 z-20 sm:right-8 sm:top-8">
+        <ThemeToggle />
+      </div>
 
       <div className="relative z-10 flex min-h-screen items-center justify-center p-6 sm:p-12">
         <section className="w-full max-w-md animate-fade-in">
@@ -74,7 +71,7 @@ export function AuthRoleTabs({
           onClick={() => onChange(tab.id)}
           className={`flex-1 rounded-md py-2 text-sm font-medium transition ${
             value === tab.id
-              ? "bg-foreground text-background shadow-sm"
+              ? "bg-primary text-primary-foreground shadow-sm"
               : "text-muted-foreground hover:text-foreground"
           }`}
         >

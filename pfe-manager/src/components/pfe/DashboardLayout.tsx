@@ -42,6 +42,14 @@ import {
 import { canSeeAnnouncement, normalizeAudience, sortAnnouncementsNewestFirst } from "@/lib/announcementVisibility";
 import { matchesUserSearchQuery } from "@/lib/searchMatch";
 import { isAdminRole, isTeacherRole, isEncadrantRole } from "@/lib/roles";
+import {
+  countUnseenItems,
+  getLastSeenId,
+  markNavSectionSeen,
+  NAV_BADGES_UPDATED_EVENT,
+  notifyNavBadgesUpdated,
+} from "@/lib/navBadges";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 export type DashboardPageKey =
   | "dashboard"
@@ -184,7 +192,16 @@ export function DashboardLayout({
   const [unreadSubs, setUnreadSubs] = useState(0);
   const [unreadMsgs, setUnreadMsgs] = useState(0);
 
+  // Clear sidebar badge immediately when user opens that section.
   useEffect(() => {
+    if (!profile) return;
+    if (activePage === "announcements") setUnreadAnns(0);
+    if (activePage === "defenses") setUnreadDefs(0);
+    if (activePage === "submissions") setUnreadSubs(0);
+    if (activePage === "messages") setUnreadMsgs(0);
+  }, [activePage, profile]);
+
+  const refreshNavBadges = React.useCallback(() => {
     if (!isAuthenticated || !profile) return;
 
     const role = profile.role || "Student";
@@ -199,10 +216,10 @@ export function DashboardLayout({
       fetchFromApi("/teams/").catch(() => []),
       fetchFromApi("/submissions/").catch(() => []),
     ]).then(async ([annsData, defsData, teamsData, subsData]) => {
-      const anns = Array.isArray(annsData) ? annsData : (annsData?.results ?? []);
-      const defs = Array.isArray(defsData) ? defsData : (defsData?.results ?? []);
-      const teams = Array.isArray(teamsData) ? teamsData : (teamsData?.results ?? []);
-      const subs = Array.isArray(subsData) ? subsData : (subsData?.results ?? []);
+      const anns = asApiList<any>(annsData);
+      const defs = asApiList<any>(defsData);
+      const teams = asApiList<any>(teamsData);
+      const subs = asApiList<any>(subsData);
 
       let myTeam: any = null;
       let supervisedTeams: any[] = [];
@@ -212,7 +229,7 @@ export function DashboardLayout({
       }
       if (isEncadrant) {
         const encData = await fetchFromApi("/auth/encadrant-students/").catch(() => ({ teams: [] }));
-        supervisedTeams = Array.isArray(encData.teams) ? encData.teams : (Array.isArray(encData) ? encData : []);
+        supervisedTeams = asApiList<any>(encData.teams ?? encData);
       }
 
       const normStrLocal = (s: string) => (s || "").normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -254,56 +271,60 @@ export function DashboardLayout({
         return myTeam ? subs.filter((s: any) => normStrLocal(s.team) === normStrLocal(myTeam.name)) : [];
       })();
 
-      const userKey = profile.email || profile.name || "default";
-
-      const lastAnnId = parseInt(localStorage.getItem(`${userKey}_lastSeenAnnId`) || "0");
-      const lastDefId = parseInt(localStorage.getItem(`${userKey}_lastSeenDefId`) || "0");
-      const lastSubId = parseInt(localStorage.getItem(`${userKey}_lastSeenSubId`) || "0");
-
-      const maxAnnId = visibleAnns.reduce((max: number, a: any) => Math.max(max, a.id || 0), 0);
-      const maxDefId = visibleDefs.reduce((max: number, d: any) => Math.max(max, d.id || 0), 0);
-      const maxSubId = visibleSubs.reduce((max: number, s: any) => Math.max(max, s.id || 0), 0);
-
       if (activePage === "announcements") {
-        localStorage.setItem(`${userKey}_lastSeenAnnId`, String(maxAnnId));
+        markNavSectionSeen(profile, "announcements", visibleAnns);
         setUnreadAnns(0);
       } else {
-        const count = visibleAnns.filter((a: any) => (a.id || 0) > lastAnnId).length;
-        setUnreadAnns(count);
+        setUnreadAnns(countUnseenItems(visibleAnns, getLastSeenId(profile, "announcements")));
       }
 
       if (activePage === "defenses") {
-        localStorage.setItem(`${userKey}_lastSeenDefId`, String(maxDefId));
+        markNavSectionSeen(profile, "defenses", visibleDefs);
         setUnreadDefs(0);
       } else {
-        const count = visibleDefs.filter((d: any) => (d.id || 0) > lastDefId).length;
-        setUnreadDefs(count);
+        setUnreadDefs(countUnseenItems(visibleDefs, getLastSeenId(profile, "defenses")));
       }
 
       if (activePage === "submissions") {
-        localStorage.setItem(`${userKey}_lastSeenSubId`, String(maxSubId));
+        markNavSectionSeen(profile, "submissions", visibleSubs);
         setUnreadSubs(0);
       } else {
-        const count = visibleSubs.filter((s: any) => (s.id || 0) > lastSubId).length;
-        setUnreadSubs(count);
+        setUnreadSubs(countUnseenItems(visibleSubs, getLastSeenId(profile, "submissions")));
       }
     });
   }, [isAuthenticated, profile, activePage]);
+
+  useEffect(() => {
+    refreshNavBadges();
+  }, [refreshNavBadges]);
+
+  useEffect(() => {
+    const onUpdated = () => refreshNavBadges();
+    window.addEventListener(NAV_BADGES_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(NAV_BADGES_UPDATED_EVENT, onUpdated);
+  }, [refreshNavBadges]);
 
   const fetchUnreadMessages = React.useCallback(() => {
     if (!isAuthenticated || !profile) return;
     const userName = profile.name || "";
     fetchFromApi("/messages/")
       .then((data) => {
-        const list: any[] = Array.isArray(data) ? data : (data?.results ?? []);
+        const list: any[] = asApiList<any>(data);
+        if (activePage === "messages") {
+          markNavSectionSeen(profile, "messages", list);
+          setUnreadMsgs(0);
+          return;
+        }
+        const lastSeenMsgId = getLastSeenId(profile, "messages");
         const count = list.filter((m) => {
+          if ((Number(m.id) || 0) <= lastSeenMsgId) return false;
           if (m.chat_type === "team") return !m.is_read;
           return m.receiver === userName && !m.is_read;
         }).length;
         setUnreadMsgs(count);
       })
       .catch(() => {});
-  }, [isAuthenticated, profile]);
+  }, [isAuthenticated, profile, activePage]);
 
   useEffect(() => {
     if (!isAuthenticated || !profile) return;
@@ -322,25 +343,82 @@ export function DashboardLayout({
   const [showCompose, setShowCompose] = useState(false);
   const [newText, setNewText] = useState("");
   const [newAudience, setNewAudience] = useState("All Users");
+  const [sendingNotif, setSendingNotif] = useState(false);
+  const [markingRead, setMarkingRead] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
+  const isAdminViewer = isAdminRole(profile?.role);
 
-  const fetchNotifs = () => {
-    fetchFromApi("/notifications/").then((data) => {
-      if (Array.isArray(data)) setNotifs(data);
-    }).catch(() => { });
-  };
+  const fetchNotifs = React.useCallback(() => {
+    if (!isAuthenticated) return;
+    fetchFromApi("/notifications/")
+      .then((data) => {
+        if (Array.isArray(data)) setNotifs(data);
+      })
+      .catch(() => {});
+  }, [isAuthenticated]);
 
   useEffect(() => {
-    if (isAuthenticated) fetchNotifs();
-  }, [isAuthenticated]);
+    fetchNotifs();
+    const interval = setInterval(fetchNotifs, 15000);
+    return () => clearInterval(interval);
+  }, [fetchNotifs]);
 
   const unreadCount = notifs.filter((n) => n.unread).length;
 
-  function handleSendNotif(e: React.FormEvent) {
+  async function handleSendNotif(e: React.FormEvent) {
     e.preventDefault();
-    if (!newText.trim()) return;
-    toast.info("Sending notifications is disabled in this mockup view.");
-    setNewText(""); setShowCompose(false);
+    const text = newText.trim();
+    if (!text) {
+      toast.error("Enter a notification message");
+      return;
+    }
+    if (text.length > 255) {
+      toast.error("Message must be 255 characters or fewer");
+      return;
+    }
+
+    setSendingNotif(true);
+    try {
+      const res = await fetchFromApi("/notifications/broadcast/", {
+        method: "POST",
+        body: JSON.stringify({ text, audience: newAudience }),
+      });
+      toast.success(res.message || "Notification sent");
+      setNewText("");
+      setShowCompose(false);
+      fetchNotifs();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to send notification");
+    } finally {
+      setSendingNotif(false);
+    }
+  }
+
+  async function handleMarkAllRead() {
+    if (unreadCount === 0) return;
+    setMarkingRead(true);
+    try {
+      await fetchFromApi("/notifications/mark-all-read/", { method: "POST", body: JSON.stringify({}) });
+      setNotifs((prev) => prev.map((n) => ({ ...n, unread: false })));
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to mark notifications as read");
+    } finally {
+      setMarkingRead(false);
+    }
+  }
+
+  async function handleMarkOneRead(id: number) {
+    const target = notifs.find((n) => n.id === id);
+    if (!target?.unread) return;
+    try {
+      await fetchFromApi(`/notifications/${id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ unread: false }),
+      });
+      setNotifs((prev) => prev.map((n) => (n.id === id ? { ...n, unread: false } : n)));
+    } catch {
+      /* ignore */
+    }
   }
 
   async function handleRespondNotif(id: number, action: 'accept' | 'cancel') {
@@ -435,8 +513,8 @@ export function DashboardLayout({
   return (
     <main className="relative min-h-screen overflow-hidden bg-dashboard-page text-dashboard-foreground">
       {/* Ambient glow orbs */}
-      <div className="pointer-events-none absolute -left-40 top-1/4 h-[500px] w-[500px] rounded-full bg-white/[0.04] blur-[140px]" />
-      <div className="pointer-events-none absolute -right-40 bottom-0 h-[500px] w-[500px] rounded-full bg-white/[0.03] blur-[140px]" />
+      <div className="pointer-events-none absolute -left-40 top-1/4 h-[500px] w-[500px] rounded-full auth-blob blur-[140px]" />
+      <div className="pointer-events-none absolute -right-40 bottom-0 h-[500px] w-[500px] rounded-full auth-blob blur-[140px]" />
 
       {/* Grid pattern overlay */}
       <div
@@ -459,19 +537,19 @@ export function DashboardLayout({
 
       {/* ── Sidebar ── */}
       <aside
-        className={`fixed inset-y-0 left-0 z-30 flex w-64 flex-col border-r border-white/[0.06] bg-dashboard-sidebar/95 text-foreground backdrop-blur-2xl transition-transform duration-300 lg:translate-x-0 ${sidebarW} ${
+        className={`dashboard-sidebar-panel fixed inset-y-0 left-0 z-30 flex w-64 flex-col border-r backdrop-blur-xl transition-transform duration-300 lg:translate-x-0 ${sidebarW} ${
           mobileNavOpen ? "translate-x-0" : "-translate-x-full"
         }`}
         aria-label="Sidebar navigation"
       >
         {/* Logo header */}
-        <div className={`flex h-20 shrink-0 items-center border-b border-border px-4 ${collapsed ? "lg:justify-center" : ""} gap-3`}>
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface">
-            <GraduationCap className="h-5 w-5" />
+        <div className={`flex h-20 shrink-0 items-center border-b border-sidebar-border px-4 ${collapsed ? "lg:justify-center" : ""} gap-3`}>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sidebar-accent">
+            <GraduationCap className="h-5 w-5 text-primary" />
           </div>
           <div className={`min-w-0 overflow-hidden ${collapsed ? "lg:hidden" : ""}`}>
-            <p className="truncate font-semibold leading-tight">PFE Manager</p>
-            <p className="truncate text-sm text-muted-foreground">Academic System</p>
+            <p className="truncate font-semibold leading-tight text-sidebar-foreground">PFE Manager</p>
+            <p className="truncate text-sm text-sidebar-foreground/55">Academic System</p>
           </div>
         </div>
 
@@ -480,15 +558,20 @@ export function DashboardLayout({
           type="button"
           onClick={() => setCollapsed((c) => !c)}
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          className="absolute -right-3.5 top-[5.5rem] hidden h-7 w-7 items-center justify-center rounded-full border border-border bg-dashboard-sidebar shadow-elegant transition hover:bg-secondary lg:flex"
+          className="absolute -right-3.5 top-[5.5rem] z-40 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-dashboard-sidebar text-sidebar-foreground shadow-elegant transition hover:bg-secondary lg:flex"
         >
-          <ChevronLeft
-            className={`h-3.5 w-3.5 transition-transform duration-300 ${collapsed ? "rotate-180" : ""}`}
-          />
+          {collapsed ? (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <ChevronLeft className="h-3.5 w-3.5 shrink-0" />
+          )}
         </button>
 
         {/* Nav links */}
-        <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-4" aria-label="Dashboard navigation">
+        <nav
+          className="no-scrollbar flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto px-2 py-4"
+          aria-label="Dashboard navigation"
+        >
           {navItems.filter((item) => {
             const role = profile?.role || "Student";
             const responsibilities = (profile as any)?.responsibilities || [];
@@ -507,13 +590,13 @@ export function DashboardLayout({
                   onClick={() => setMobileNavOpen(false)}
                   className={`flex h-11 w-full items-center rounded-md px-3 text-sm font-medium transition-colors ${collapsed ? "lg:justify-center" : "gap-3"
                     } ${isActive
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:bg-surface hover:text-foreground"
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "sidebar-nav-muted"
                     }`}
                 >
                   <item.icon className="h-5 w-5 shrink-0" />
                   <span className={`flex-1 truncate ${collapsed ? "lg:hidden" : ""}`}>{item.label}</span>
-                  {badgeCount > 0 && (
+                  {badgeCount > 0 && !collapsed && (
                     <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-chart-3 px-1.5 text-[10px] font-bold text-white shadow-sm animate-pulse">
                       {badgeCount}
                     </span>
@@ -537,7 +620,7 @@ export function DashboardLayout({
         {/* User footer — click to go to profile */}
         <Link
           to="/profile"
-          className={`flex shrink-0 items-center border-t border-border p-3 transition hover:bg-surface/60 ${collapsed ? "lg:justify-center" : ""} gap-3`}
+          className={`flex shrink-0 items-center border-t border-sidebar-border p-3 transition hover:bg-sidebar-accent ${collapsed ? "lg:justify-center" : ""} gap-3`}
           onClick={() => setMobileNavOpen(false)}
           aria-label="Go to profile"
         >
@@ -549,8 +632,8 @@ export function DashboardLayout({
             </div>
           )}
           <div className={`min-w-0 ${collapsed ? "lg:hidden" : ""}`}>
-            <p className="truncate text-sm font-semibold">{profile.name}</p>
-            <p className="text-xs text-muted-foreground">{profile.role} · View profile →</p>
+            <p className="truncate text-sm font-semibold text-sidebar-foreground">{profile.name}</p>
+            <p className="text-xs text-sidebar-foreground/55">{profile.role} · View profile →</p>
           </div>
         </Link>
       </aside>
@@ -558,7 +641,7 @@ export function DashboardLayout({
       {/* ── Main content ── */}
       <section className={`relative z-10 min-h-screen w-full min-w-0 transition-all duration-300 ${contentPadL}`}>
         {/* Header */}
-        <header className="sticky top-0 z-10 flex min-h-16 flex-wrap items-center gap-3 border-b border-white/[0.06] bg-dashboard-page/60 px-4 py-3 backdrop-blur-2xl sm:px-7">
+        <header className="sticky top-0 z-10 flex min-h-16 flex-wrap items-center gap-3 border-b border-border bg-white/90 px-4 py-3 backdrop-blur-xl sm:px-7 dark:bg-dashboard-page/80">
           <button
             type="button"
             onClick={() => setMobileNavOpen(true)}
@@ -651,7 +734,8 @@ export function DashboardLayout({
               Welcome back, <span className="font-semibold text-dashboard-foreground">{profile.name}</span>
             </p>
           </div>
-          <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-4">
+          <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
+            <ThemeToggle />
             {/* Bell */}
             <div ref={notifRef} className="relative">
               <button
@@ -678,36 +762,40 @@ export function DashboardLayout({
                       <span className="rounded-full bg-chart-3/15 px-2 py-0.5 text-xs font-semibold text-chart-3">
                         {unreadCount} new
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowCompose((v) => !v)}
-                        className={`flex h-6 w-6 items-center justify-center rounded-full border transition ${showCompose
-                          ? "border-destructive/50 bg-destructive/10 text-destructive"
-                          : "border-border bg-surface text-muted-foreground hover:border-chart-3/50 hover:text-chart-3"
-                          }`}
-                        aria-label={showCompose ? "Cancel" : "New notification"}
-                      >
-                        {showCompose ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-                      </button>
+                      {isAdminViewer && (
+                        <button
+                          type="button"
+                          onClick={() => setShowCompose((v) => !v)}
+                          className={`flex h-6 w-6 items-center justify-center rounded-full border transition ${showCompose
+                            ? "border-destructive/50 bg-destructive/10 text-destructive"
+                            : "border-border bg-surface text-muted-foreground hover:border-chart-3/50 hover:text-chart-3"
+                            }`}
+                          aria-label={showCompose ? "Cancel" : "New notification"}
+                        >
+                          {showCompose ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   {/* Compose form (admin only) */}
-                  {showCompose && (
+                  {isAdminViewer && showCompose && (
                     <form onSubmit={handleSendNotif} className="border-b border-border/60 bg-surface/60 p-4 space-y-3">
                       <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Send New Notification</p>
                       <textarea
                         className="w-full resize-none rounded-lg border border-border/60 bg-dashboard-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
-                        rows={2}
+                        rows={3}
                         placeholder="Notification message…"
                         value={newText}
                         onChange={(e) => setNewText(e.target.value)}
+                        maxLength={255}
                         required
                         autoFocus
                       />
-                      <div className="flex items-center gap-2">
+                      <p className="text-right text-[10px] text-muted-foreground">{newText.length}/255</p>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                         <select
-                          className="flex-1 rounded-lg border border-border/60 bg-dashboard-card px-2 py-1.5 text-xs text-foreground focus:outline-none"
+                          className="w-full flex-1 rounded-lg border border-border/60 bg-dashboard-card px-2 py-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
                           value={newAudience}
                           onChange={(e) => setNewAudience(e.target.value)}
                         >
@@ -718,18 +806,29 @@ export function DashboardLayout({
                         </select>
                         <button
                           type="submit"
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition hover:bg-primary/80"
+                          disabled={sendingNotif || !newText.trim()}
+                          className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:bg-primary/80 disabled:opacity-60 sm:w-auto"
                         >
-                          <Send className="h-3.5 w-3.5" /> Send
+                          <Send className="h-3.5 w-3.5" />
+                          {sendingNotif ? "Sending…" : "Send"}
                         </button>
                       </div>
                     </form>
                   )}
 
                   {/* List */}
-                  <ul className="max-h-64 divide-y divide-border/40 overflow-y-auto">
+                  <ul className="max-h-64 divide-y divide-border/40 overflow-y-auto no-scrollbar">
+                    {notifs.length === 0 && (
+                      <li className="px-4 py-8 text-center text-sm text-muted-foreground">
+                        No notifications yet
+                      </li>
+                    )}
                     {notifs.map((n) => (
-                      <li key={n.id} className="group relative flex flex-col gap-2 px-4 py-3 hover:bg-surface/50 transition">
+                      <li
+                        key={n.id}
+                        className="group relative flex flex-col gap-2 px-4 py-3 hover:bg-surface/50 transition cursor-pointer"
+                        onClick={() => handleMarkOneRead(n.id)}
+                      >
                         <div className="flex items-start gap-3">
                           <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.unread ? "bg-chart-3" : "bg-muted"}`} />
                           <div className="flex-1 pr-6">
@@ -738,15 +837,17 @@ export function DashboardLayout({
                             </p>
                             <p className="text-xs text-muted-foreground">{new Date(n.created_at).toLocaleString()}</p>
                           </div>
-                          {isAdminRole(profile?.role) && (
+                          {isAdminViewer && (
                             <button
                               type="button"
                               onClick={async (e) => {
                                 e.stopPropagation();
                                 try {
                                   await fetchFromApi(`/notifications/${n.id}/`, { method: "DELETE" });
-                                  setNotifs(notifs.filter(notif => notif.id !== n.id));
-                                } catch { }
+                                  setNotifs(notifs.filter((notif) => notif.id !== n.id));
+                                } catch (err: unknown) {
+                                  toast.error(err instanceof Error ? err.message : "Failed to delete notification");
+                                }
                               }}
                               className="absolute right-3 top-4 hidden h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive group-hover:flex transition"
                               aria-label="Delete notification"
@@ -756,14 +857,16 @@ export function DashboardLayout({
                           )}
                         </div>
                         {n.type === 'team_invite' && n.unread && (
-                          <div className="flex gap-2 pl-5 mt-1">
+                          <div className="flex gap-2 pl-5 mt-1" onClick={(e) => e.stopPropagation()}>
                             <button
+                              type="button"
                               onClick={() => handleRespondNotif(n.id, 'accept')}
                               className="rounded bg-primary/10 px-3 py-1 text-xs font-semibold text-primary transition hover:bg-primary/20"
                             >
                               Accept
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleRespondNotif(n.id, 'cancel')}
                               className="rounded bg-destructive/10 px-3 py-1 text-xs font-semibold text-destructive transition hover:bg-destructive/20"
                             >
@@ -779,23 +882,11 @@ export function DashboardLayout({
                   <div className="flex items-center justify-between border-t border-border/60 px-4 py-2.5">
                     <button
                       type="button"
-                      className="text-xs text-chart-3 transition hover:text-chart-3/80"
-                      onClick={async () => {
-                        // Optimistic UI update
-                        setNotifs(notifs.map(n => ({ ...n, unread: false })));
-                        for (const n of notifs) {
-                          if (n.unread) {
-                            try {
-                              await fetchFromApi(`/notifications/${n.id}/`, {
-                                method: "PUT",
-                                body: JSON.stringify({ ...n, unread: false })
-                              });
-                            } catch { }
-                          }
-                        }
-                      }}
+                      disabled={unreadCount === 0 || markingRead}
+                      className="text-xs text-chart-3 transition hover:text-chart-3/80 disabled:opacity-40 disabled:pointer-events-none"
+                      onClick={handleMarkAllRead}
                     >
-                      Mark all as read
+                      {markingRead ? "Updating…" : "Mark all as read"}
                     </button>
                     <button
                       type="button"
@@ -853,7 +944,7 @@ export function PageTitle({
       </div>
       {actionLabel ? (
         <button
-          className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-dashboard-sidebar px-4 text-sm font-semibold text-foreground shadow-sm transition hover:bg-secondary sm:w-fit"
+          className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition hover:bg-primary/90 sm:w-fit"
           type="button"
           onClick={onAction}
         >

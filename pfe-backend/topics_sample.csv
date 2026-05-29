@@ -1,0 +1,27 @@
+filiere,title,description
+Génie Informatique,Système de détection d'intrusions basé sur l'IA,Développement d'un système de cybersécurité utilisant le machine learning pour détecter les intrusions réseau en temps réel
+Génie Informatique,Application mobile de gestion des stages PFE,Conception et développement d'une application mobile cross-platform pour la gestion et le suivi des stages de fin d'études
+Génie Informatique,Plateforme e-learning adaptative avec IA,Création d'une plateforme d'apprentissage en ligne qui adapte le contenu pédagogique selon le profil et les progrès de chaque étudiant
+Génie Informatique,Chatbot intelligent pour l'assistance universitaire,Développement d'un assistant virtuel basé sur le traitement du langage naturel pour répondre aux questions des étudiants et du personnel
+Génie Informatique,Système de reconnaissance faciale pour la présence,Implémentation d'un système automatique de prise de présence par reconnaissance faciale dans les salles de cours
+Génie Informatique,Optimisation des requêtes dans les bases de données distribuées,Étude et implémentation d'algorithmes d'optimisation pour améliorer les performances des bases de données distribuées
+Génie Informatique,Développement d'une API REST pour la gestion hospitalière,Conception d'une architecture microservices pour la gestion des dossiers patients dans un environnement hospitalier
+Génie Civil,Analyse de la résistance sismique des structures en béton armé,Étude et modélisation numérique du comportement des bâtiments en béton armé soumis à des charges sismiques
+Génie Civil,Conception d'un système de gestion des eaux pluviales urbaines,Développement d'une solution durable pour la gestion des eaux pluviales dans les zones urbaines à forte densité
+Génie Civil,Optimisation de la conception des ponts à haubans,Analyse structurelle et optimisation multi-critères de la conception de ponts à haubans pour réduire les coûts de construction
+Génie Civil,Étude de la durabilité des matériaux de construction écologiques,Évaluation des propriétés mécaniques et de la durabilité des matériaux de construction durables comme le béton de chanvre
+Génie Civil,Modélisation BIM pour la réhabilitation des bâtiments anciens,Application de la modélisation BIM pour planifier et suivre la réhabilitation de bâtiments patrimoniaux historiques
+Génie Civil,Analyse des risques d'inondation dans les zones côtières,Modélisation hydraulique et cartographie des zones inondables pour améliorer la gestion des risques naturels
+Intelligence Artificielle,Détection de maladies par analyse d'images médicales,Développement d'un modèle de deep learning pour détecter automatiquement des pathologies à partir d'images radiologiques
+Intelligence Artificielle,Prédiction de la consommation énergétique par réseaux de neurones,Modélisation et prédiction de la consommation électrique d'un bâtiment à l'aide de réseaux de neurones récurrents (LSTM)
+Intelligence Artificielle,Système de recommandation de produits e-commerce,Implémentation d'un système de recommandation hybride combinant filtrage collaboratif et filtrage basé sur le contenu
+Intelligence Artificielle,Traitement automatique de documents administratifs,Extraction automatique d'informations structurées à partir de documents administratifs scannés grâce à l'OCR et au NLP
+Réseaux & Systèmes,Sécurisation d'un réseau d'entreprise avec VPN et pare-feu,Conception et déploiement d'une infrastructure réseau sécurisée pour une PME incluant VPN site-à-site et pare-feu nouvelle génération
+Réseaux & Systèmes,Mise en place d'une infrastructure DevOps avec CI/CD,Déploiement d'un pipeline d'intégration et de déploiement continus sur une infrastructure cloud hybride avec Docker et Kubernetes
+Réseaux & Systèmes,Analyse des performances des protocoles IoT,Évaluation comparative des protocoles de communication IoT (MQTT COAP LoRa) pour les réseaux de capteurs intelligents
+Mathématiques & Modélisation,Modélisation mathématique de la propagation des épidémies,Développement et analyse de modèles mathématiques SIR/SEIR pour simuler la propagation de maladies infectieuses
+Mathématiques & Modélisation,Optimisation combinatoire pour la planification de tournées,Application d'algorithmes méta-heuristiques (génétiques et recuit simulé) pour résoudre le problème du voyageur de commerce
+Statistiques & Data,Analyse des données de satisfaction client par NLP,Application des techniques de traitement du langage naturel pour analyser et classer automatiquement les avis clients
+Statistiques & Data,Tableau de bord décisionnel pour le secteur bancaire,Conception d'un système de business intelligence pour le suivi des indicateurs de performance d'une institution bancaire
+Systèmes Embarqués,Système de surveillance d'infrastructure critique à base de Raspberry Pi,Développement d'un système embarqué de surveillance en temps réel d'une infrastructure critique utilisant des capteurs intelligents
+Systèmes Embarqués,Contrôleur intelligent pour système de domotique,Conception et programmation d'un contrôleur embarqué pour l'automatisation d'une maison connectée avec interface mobile

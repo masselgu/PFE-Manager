@@ -4,10 +4,84 @@
 @tailwind components;
 @tailwind utilities;
 
-/* PFE Manager — Classic Black Design System. All colors MUST be HSL. */
+/* PFE Manager — 42-inspired light mode + dark optional. Colors as HSL components. */
 
 @layer base {
   :root {
+    /* 42 palette: #f8f8f8 bg, #00babc teal, #2c2c2c dark panels */
+    --background: 0 0% 97%;
+    --foreground: 0 0% 17%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 0 0% 17%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 0 0% 17%;
+
+    --primary: 181 100% 37%;
+    --primary-foreground: 0 0% 100%;
+    --primary-glow: 181 100% 45%;
+
+    --secondary: 0 0% 94%;
+    --secondary-foreground: 0 0% 17%;
+
+    --muted: 0 0% 95%;
+    --muted-foreground: 0 0% 42%;
+
+    --accent: 181 45% 94%;
+    --accent-foreground: 181 100% 28%;
+
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 0 0% 90%;
+    --input: 0 0% 100%;
+    --ring: 181 100% 37%;
+
+    --radius: 0.5rem;
+
+    --gradient-primary: linear-gradient(135deg, hsl(181 100% 37%), hsl(181 85% 48%));
+    --gradient-bg: hsl(0 0% 97%);
+    --gradient-card: linear-gradient(180deg, hsl(0 0% 100%) 0%, hsl(0 0% 99%) 100%);
+
+    --shadow-glow: 0 4px 24px hsl(181 100% 37% / 0.08);
+    --shadow-glow-accent: 0 8px 28px hsl(181 100% 37% / 0.18);
+    --shadow-elegant: 0 10px 30px -10px hsl(0 0% 17% / 0.08);
+
+    --glass-border: 0 0% 90% / 1;
+    --glass-inset: 0 0% 100% / 0.9;
+    --grid-line: 0 0% 17% / 0.04;
+    --ambient-blob: 181 100% 37% / 0.08;
+
+    --transition-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+
+    /* Dark sidebar + light content (42-style) */
+    --sidebar-background: 0 0% 17%;
+    --sidebar-foreground: 0 0% 92%;
+    --sidebar-primary: 181 100% 37%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 0 0% 24%;
+    --sidebar-accent-foreground: 0 0% 92%;
+    --sidebar-border: 0 0% 26%;
+    --sidebar-ring: 181 100% 37%;
+    --sidebar-muted-foreground: 0 0% 58%;
+
+    --dashboard-page: 0 0% 97%;
+    --dashboard-card: 0 0% 100%;
+    --dashboard-sidebar: 0 0% 17%;
+    --dashboard-foreground: 0 0% 17%;
+    --surface: 0 0% 100%;
+
+    --success: 142 55% 40%;
+    --warning: 32 100% 50%;
+    --chart-1: 181 100% 37%;
+    --chart-2: 160 55% 38%;
+    --chart-3: 181 100% 37%;
+    --chart-4: 269 55% 55%;
+    --chart-5: 340 65% 50%;
+  }
+
+  .dark {
     --background: 0 0% 4%;
     --foreground: 0 0% 98%;
 
@@ -37,8 +111,6 @@
     --input: 0 0% 12%;
     --ring: 0 0% 90%;
 
-    --radius: 0.5rem;
-
     --gradient-primary: linear-gradient(135deg, hsl(0 0% 98%), hsl(0 0% 78%));
     --gradient-bg: radial-gradient(ellipse at top, hsl(0 0% 12% / 0.7), transparent 60%),
       radial-gradient(ellipse at bottom, hsl(0 0% 8% / 0.9), transparent 60%),
@@ -49,7 +121,10 @@
     --shadow-glow-accent: 0 0 70px hsl(0 0% 100% / 0.14);
     --shadow-elegant: 0 25px 60px -15px hsl(0 0% 0% / 0.8);
 
-    --transition-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+    --glass-border: 0 0% 100% / 0.08;
+    --glass-inset: 0 0% 100% / 0.04;
+    --grid-line: 0 0% 100% / 0.035;
+    --ambient-blob: 0 0% 100% / 0.04;
 
     --sidebar-background: 0 0% 4%;
     --sidebar-foreground: 0 0% 98%;
@@ -59,15 +134,14 @@
     --sidebar-accent-foreground: 0 0% 98%;
     --sidebar-border: 0 0% 16%;
     --sidebar-ring: 0 0% 90%;
+    --sidebar-muted-foreground: 0 0% 65%;
 
-    /* Dashboard layout tokens */
     --dashboard-page: 0 0% 5%;
     --dashboard-card: 0 0% 8%;
     --dashboard-sidebar: 0 0% 10%;
     --dashboard-foreground: 0 0% 98%;
     --surface: 0 0% 13%;
 
-    /* Semantic / chart colors */
     --success: 142 71% 45%;
     --warning: 38 92% 50%;
     --chart-1: 220 70% 60%;
@@ -88,7 +162,7 @@
   }
 
   body {
-    @apply text-foreground antialiased;
+    @apply bg-background text-foreground antialiased;
     background: var(--gradient-bg);
     font-family: 'Inter', system-ui, sans-serif;
     min-height: 100vh;
@@ -107,15 +181,23 @@
     font-family: 'Playfair Display', Georgia, serif;
     letter-spacing: -0.01em;
   }
+
+  :root a:not([class]) {
+    color: hsl(var(--primary));
+  }
+
+  :root a:not([class]):hover {
+    color: hsl(181 100% 32%);
+  }
 }
 
 @layer components {
   .glass-card {
     background: var(--gradient-card);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border: 1px solid hsl(0 0% 100% / 0.08);
-    box-shadow: var(--shadow-elegant), inset 0 1px 0 hsl(0 0% 100% / 0.04);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid hsl(var(--glass-border));
+    box-shadow: var(--shadow-elegant), inset 0 1px 0 hsl(var(--glass-inset));
   }
 
   .text-gradient {
@@ -126,28 +208,63 @@
   }
 
   .glow-input {
-    @apply bg-input/60 border border-border transition-all duration-300;
+    @apply border border-border bg-input transition-all duration-200;
   }
 
   .glow-input:focus-within {
-    border-color: hsl(0 0% 100% / 0.5);
-    box-shadow: 0 0 0 3px hsl(0 0% 100% / 0.06);
+    border-color: hsl(var(--ring) / 0.55);
+    box-shadow: 0 0 0 3px hsl(var(--ring) / 0.15);
   }
 
-  /* Grid pattern used on dashboard hero banner */
+  /* 42-style dark sidebar in light mode */
+  .dashboard-sidebar-panel {
+    background: hsl(var(--dashboard-sidebar));
+    color: hsl(var(--sidebar-foreground));
+    border-color: hsl(var(--sidebar-border));
+  }
+
+  .dashboard-sidebar-panel .sidebar-nav-muted {
+    color: hsl(var(--sidebar-muted-foreground));
+  }
+
+  .dashboard-sidebar-panel .sidebar-nav-muted:hover {
+    background: hsl(var(--sidebar-accent));
+    color: hsl(var(--sidebar-foreground));
+  }
+
+  .dashboard-sidebar-panel nav {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .dashboard-sidebar-panel nav::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  .dark .dashboard-sidebar-panel {
+    background: hsl(var(--dashboard-sidebar));
+    color: hsl(var(--sidebar-foreground));
+  }
+
+  .auth-grid {
+    background-image:
+      linear-gradient(hsl(var(--grid-line)) 1px, transparent 1px),
+      linear-gradient(90deg, hsl(var(--grid-line)) 1px, transparent 1px);
+    background-size: 64px 64px;
+  }
+
+  .auth-blob {
+    background: hsl(var(--ambient-blob));
+  }
+
   .academic-grid {
     background-image:
-      linear-gradient(hsl(0 0% 100% / 0.035) 1px, transparent 1px),
-      linear-gradient(90deg, hsl(0 0% 100% / 0.035) 1px, transparent 1px);
+      linear-gradient(hsl(var(--grid-line)) 1px, transparent 1px),
+      linear-gradient(90deg, hsl(var(--grid-line)) 1px, transparent 1px);
     background-size: 32px 32px;
   }
-}
-
-.academic-grid {
-  background-image:
-    linear-gradient(hsl(0 0% 100% / 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, hsl(0 0% 100% / 0.035) 1px, transparent 1px);
-  background-size: 32px 32px;
 }
 
 @layer utilities {
@@ -155,16 +272,12 @@
     min-width: 0;
   }
 
-  /* Hide scrollbar for Chrome, Safari and Opera */
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
 
-  /* Hide scrollbar for IE, Edge and Firefox */
   .no-scrollbar {
     -ms-overflow-style: none;
-    /* IE and Edge */
     scrollbar-width: none;
-    /* Firefox */
   }
 }

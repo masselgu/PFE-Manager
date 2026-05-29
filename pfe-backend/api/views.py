@@ -1210,6 +1210,77 @@ class NotificationViewSet(viewsets.ModelViewSet):
         q_email = models.Q(email__iexact=self.request.user.email) if self.request.user.email else models.Q()
         return Notification.objects.filter(q_user | q_email).order_by('-created_at')
 
+    def create(self, request, *args, **kwargs):
+        return Response(
+            {'error': 'Use POST /notifications/broadcast/ to send notifications.'},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+    def update(self, request, *args, **kwargs):
+        if not is_admin(request.user) and set(request.data.keys()) - {'unread'}:
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if not is_admin(request.user) and set(request.data.keys()) - {'unread'}:
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if not is_admin(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
+
+    @action(detail=False, methods=['post'], url_path='broadcast')
+    def broadcast(self, request):
+        if not is_admin(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
+
+        text = (request.data.get('text') or '').strip()
+        audience = (request.data.get('audience') or 'All Users').strip()
+
+        if not text:
+            return Response({'error': 'Notification message is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(text) > 255:
+            return Response({'error': 'Message must be 255 characters or fewer.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        users_qs = User.objects.filter(is_active=True).select_related('profile')
+        if audience == 'Students':
+            users_qs = users_qs.filter(profile__role='Student')
+        elif audience == 'Teachers':
+            users_qs = users_qs.filter(profile__role__in=['Teacher', 'Encadrant'])
+        elif audience == 'Admins':
+            users_qs = users_qs.filter(
+                models.Q(is_staff=True) | models.Q(profile__role__in=['Admin', 'Administrator'])
+            )
+        elif audience != 'All Users':
+            return Response({'error': 'Invalid audience.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        created = 0
+        for user in users_qs.distinct():
+            Notification.objects.create(
+                user=user,
+                email=user.email or None,
+                sender=request.user,
+                text=text,
+                type='general',
+                unread=True,
+            )
+            created += 1
+
+        return Response({
+            'message': f'Notification sent to {created} user{"s" if created != 1 else ""}.',
+            'count': created,
+        })
+
+    @action(detail=False, methods=['post'], url_path='mark-all-read')
+    def mark_all_read(self, request):
+        updated = self.get_queryset().filter(unread=True).update(unread=False)
+        return Response({
+            'message': f'{updated} notification{"s" if updated != 1 else ""} marked as read.',
+            'count': updated,
+        })
+
     @action(detail=True, methods=['post'])
     def respond(self, request, pk=None):
         notification = self.get_object()
