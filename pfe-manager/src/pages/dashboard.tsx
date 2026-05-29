@@ -10,16 +10,26 @@ import {
   Shield,
   Users,
   Pencil,
+  Pin,
   Trash2,
+  User,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { ConfirmDialog, Field, inputCls, Modal, SubmitBtn } from "@/components/pfe/Modal";
-import { fetchFromApi } from "@/api";
+import { fetchFromApi, asApiList } from "@/api";
+import { isAdminRole, isTeacherRole, isStudentRole } from "@/lib/roles";
 
 import { AcademicWorkflow } from "@/components/pfe/AcademicWorkflow";
 import { DashboardLayout } from "@/components/pfe/DashboardLayout";
+
+import { useUser } from "@/context/UserContext";
+import {
+  canSeeAnnouncement,
+  normalizeAudience,
+  sortAnnouncementsByDateThenId,
+} from "@/lib/announcementVisibility";
 
 const initialStats = [
   { label: "Departments", value: "0", icon: Building2, tone: "text-chart-3", bg: "bg-chart-3/15" },
@@ -29,15 +39,6 @@ const initialStats = [
   { label: "Defenses", value: "0", icon: Shield, tone: "text-destructive", bg: "bg-destructive/15" },
   { label: "Approved", value: "0", icon: CheckCircle2, tone: "text-success", bg: "bg-success/15" },
 ];
-
-const quickActions = [
-  { icon: Building2, label: "New Department", tone: "text-chart-3", bg: "bg-chart-3/15", path: "/departments" },
-  { icon: BookOpen, label: "Manage Filières", tone: "text-chart-4", bg: "bg-chart-4/15", path: "/filieres" },
-  { icon: Shield, label: "Schedule Defense", tone: "text-success", bg: "bg-success/15", path: "/defenses" },
-  { icon: BarChart3, label: "View Analytics", tone: "text-warning", bg: "bg-warning/15", path: "/analytics" },
-];
-
-import { useUser } from "@/context/UserContext";
 
 type Milestone = { id: number; name: string; startDate: string; endDate: string; };
 
@@ -63,15 +64,30 @@ function saveMilestones(m: Milestone[]) {
   try { localStorage.setItem("pfe_milestones", JSON.stringify(m)); } catch { }
 }
 
-type AnnouncementData = { id?: number; title: string; body: string; time: string; };
-type TeamData = { id?: number; name: string; supervisor?: string; status: string; };
+type AnnouncementData = { id?: number; title: string; body: string; time: string; author?: string; };
+type TeamData = { id?: number; name: string; supervisor?: string; encadrant?: string; status: string; members?: string[]; filiere?: string; };
+type TopicData = {
+  id?: number;
+  title: string;
+  description?: string;
+  status: string;
+  assignedTeam?: string | null;
+  filiere?: string;
+  proposer?: string;
+  proposerType?: string;
+};
 
 export default function DashboardPage() {
   const navigate = useNavigate();
   const { profile } = useUser();
 
+  const isAdmin = isAdminRole(profile?.role);
+  const isEncadrant = isTeacherRole(profile?.role);
+  const isStudent = profile ? isStudentRole(profile.role) : false;
+
   const [stats, setStats] = useState(initialStats);
-  const [activeStep, setActiveStep] = useState(1);
+  const [activeStep, setActiveStep] = useState(0);
+  const [activeYearLabel, setActiveYearLabel] = useState("2025-2026");
   const [topicOverview, setTopicOverview] = useState([
     ["Approved", "0 / 0", "0%", "bg-success"],
     ["Pending Review", "0 / 0", "0%", "bg-warning"],
@@ -79,6 +95,8 @@ export default function DashboardPage() {
     ["Defenses Done", "0 / 0", "0%", "bg-chart-4"],
   ]);
 
+  const [myStudentTopic, setMyStudentTopic] = useState<TopicData | null>(null);
+  const [myStudentTeam, setMyStudentTeam] = useState<TeamData | null>(null);
   const [milestones, setMilestones] = useState<Milestone[]>(loadMilestones);
   const [openM, setOpenM] = useState(false);
   const [editM, setEditM] = useState<Milestone | null>(null);
@@ -96,76 +114,158 @@ export default function DashboardPage() {
       toast.error("End date must be after start date");
       return;
     }
-    let next: Milestone[];
-    if (editM) {
-      next = milestones.map((m) => m.id === editM.id ? { ...m, name: mName, startDate: mStart, endDate: mEnd } : m);
-      toast.success("Milestone updated");
-      setEditM(null);
-    } else {
-      next = [...milestones, { id: Date.now(), name: mName, startDate: mStart, endDate: mEnd }];
-      toast.success("Milestone added");
-      setOpenM(false);
-    }
-    setMilestones(next); saveMilestones(next);
+
+    const payload = { name: mName, startDate: mStart, endDate: mEnd };
+    const request = editM
+      ? fetchFromApi(`/milestones/${editM.id}/`, { method: "PUT", body: JSON.stringify(payload) })
+      : fetchFromApi("/milestones/", { method: "POST", body: JSON.stringify(payload) });
+
+    request
+      .then(() => {
+        toast.success(editM ? "Milestone updated in DB" : "Milestone added to DB");
+        fetchFromApi("/milestones/")
+          .then((data: any) => {
+            const list = Array.isArray(data) ? data : (data?.results ?? []);
+            setMilestones(list);
+            saveMilestones(list);
+          })
+          .catch(() => {});
+        setEditM(null);
+        setOpenM(false);
+      })
+      .catch(() => {
+        // Fallback to localStorage
+        let next: Milestone[];
+        if (editM) {
+          next = milestones.map((m) => m.id === editM.id ? { ...m, name: mName, startDate: mStart, endDate: mEnd } : m);
+          toast.success("Milestone updated locally");
+          setEditM(null);
+        } else {
+          next = [...milestones, { id: Date.now(), name: mName, startDate: mStart, endDate: mEnd }];
+          toast.success("Milestone added locally");
+          setOpenM(false);
+        }
+        setMilestones(next);
+        saveMilestones(next);
+      });
   }
 
   function handleDeleteM() {
     if (!delM) return;
-    const next = milestones.filter((m) => m.id !== delM.id);
-    setMilestones(next); saveMilestones(next);
-    toast.success("Milestone deleted"); setDelM(null);
+    fetchFromApi(`/milestones/${delM.id}/`, { method: "DELETE" })
+      .then(() => {
+        toast.success("Milestone deleted from DB");
+        fetchFromApi("/milestones/")
+          .then((data: any) => {
+            const list = Array.isArray(data) ? data : (data?.results ?? []);
+            setMilestones(list);
+            saveMilestones(list);
+          })
+          .catch(() => {});
+      })
+      .catch(() => {
+        // Fallback to localStorage
+        const next = milestones.filter((m) => m.id !== delM.id);
+        setMilestones(next);
+        saveMilestones(next);
+        toast.success("Milestone deleted locally");
+      })
+      .finally(() => {
+        setDelM(null);
+      });
   }
 
-  const isAdmin = profile.role === "Admin" || profile.role === "Administrator";
-
-  const [anns, setAnns] = useState<AnnouncementData[]>([]);
+  const [anns, setAnns] = useState<any[]>([]);
   const [openA, setOpenA] = useState(false);
-  const [editA, setEditA] = useState<AnnouncementData | null>(null);
-  const [delA, setDelA] = useState<AnnouncementData | null>(null);
+  const [editA, setEditA] = useState<any | null>(null);
+  const [delA, setDelA] = useState<any | null>(null);
   const [aTitle, setATitle] = useState("");
   const [aBody, setABody] = useState("");
+  const [aAudience, setAAudience] = useState(isAdmin ? "All Users" : "My Teams");
+  const [aPinned, setAPinned] = useState(false);
 
-  function openAddA() { setATitle(""); setABody(""); setOpenA(true); }
-  function openEditA(a: AnnouncementData) { setATitle(a.title); setABody(a.body); setEditA(a); }
-  function handleSaveA(e: React.FormEvent) {
+
+  function openAddA() { setATitle(""); setABody(""); setAAudience(isAdmin ? "All Users" : "My Teams"); setAPinned(false); setOpenA(true); }
+  function openEditA(a: any) { setATitle(a.title); setABody(a.body); setAAudience(normalizeAudience(a.audience || "All Users")); setAPinned(!!a.pinned); setEditA(a); }
+  async function handleSaveA(e: React.FormEvent) {
     e.preventDefault();
-    if (editA) {
-      setAnns(anns.map((a) => a.id === editA.id ? { ...a, title: aTitle, body: aBody } : a));
-      toast.success("Announcement updated"); setEditA(null);
-    } else {
-      setAnns([...anns, { id: Date.now(), title: aTitle, body: aBody, time: "Just now" }]);
-      toast.success("Announcement added"); setOpenA(false);
+    try {
+      const normalizedAud = normalizeAudience(aAudience);
+      if (editA) {
+        const updated = await fetchFromApi(`/announcements/${editA.id}/`, {
+          method: "PATCH",
+          body: JSON.stringify({ title: aTitle, body: aBody, audience: normalizedAud, pinned: aPinned }),
+        });
+        updated.audience = normalizeAudience(updated.audience ?? updated.audience_display ?? "");
+        setAnns(anns.map((a) => a.id === editA.id ? { ...a, ...updated } : a));
+        toast.success("Announcement updated");
+        setEditA(null);
+      } else {
+        const now = new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+        const created = await fetchFromApi("/announcements/", {
+          method: "POST",
+          body: JSON.stringify({ title: aTitle, body: aBody, time: now, author: profile.name, audience: normalizedAud, pinned: aPinned }),
+        });
+        created.audience = normalizeAudience(created.audience ?? created.audience_display ?? "");
+        setAnns(prev => [created, ...prev]);
+        toast.success("Announcement posted");
+        setOpenA(false);
+      }
+    } catch (err: any) {
+      toast.error(err.message || "Failed to save announcement");
     }
   }
-  function handleDeleteA() {
-    if (delA) { setAnns(anns.filter((a) => a.id !== delA.id)); toast.success("Announcement deleted"); setDelA(null); }
+  async function handleDeleteA() {
+    if (!delA) return;
+    try {
+      await fetchFromApi(`/announcements/${delA.id}/`, { method: "DELETE" });
+      setAnns(anns.filter((a) => a.id !== delA.id));
+      toast.success("Announcement deleted");
+      setDelA(null);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to delete announcement");
+    }
   }
 
   const [teams, setTeams] = useState<TeamData[]>([]);
-  const [openT, setOpenT] = useState(false);
-  const [editT, setEditT] = useState<TeamData | null>(null);
-  const [delT, setDelT] = useState<TeamData | null>(null);
-  const [tName, setTName] = useState("");
-  const [tSup, setTSup] = useState("");
-  const [tStatus, setTStatus] = useState("Active");
+  const [myEncadrantName, setMyEncadrantName] = useState("");
 
-  function openAddT() { setTName(""); setTSup(""); setTStatus("Active"); setOpenT(true); }
-  function openEditT(t: TeamData) { setTName(t.name); setTSup(t.supervisor); setTStatus(t.status); setEditT(t); }
-  function handleSaveT(e: React.FormEvent) {
-    e.preventDefault();
-    if (editT) {
-      setTeams(teams.map((t) => t.id === editT.id ? { ...t, name: tName, supervisor: tSup, status: tStatus } : t));
-      toast.success("Team updated"); setEditT(null);
-    } else {
-      setTeams([...teams, { id: Date.now(), name: tName, supervisor: tSup, status: tStatus }]);
-      toast.success("Team added"); setOpenT(false);
-    }
-  }
-  function handleDeleteT() {
-    if (delT) { setTeams(teams.filter((t) => t.id !== delT.id)); toast.success("Team deleted"); setDelT(null); }
-  }
+  const qaAdmin = [
+    { icon: Building2, label: "Departments", tone: "text-chart-3", bg: "bg-chart-3/15", path: "/departments" },
+    { icon: BookOpen, label: "Filières", tone: "text-chart-4", bg: "bg-chart-4/15", path: "/filieres" },
+    { icon: Users, label: "Manage Users", tone: "text-success", bg: "bg-success/15", path: "/users" },
+    { icon: BarChart3, label: "View Analytics", tone: "text-warning", bg: "bg-warning/15", path: "/analytics" },
+  ];
+  const qaEncadrant = [
+    { icon: Users, label: "My Teams", tone: "text-chart-3", bg: "bg-chart-3/15", path: "/my-teams" },
+    { icon: FileText, label: "Submissions", tone: "text-chart-4", bg: "bg-chart-4/15", path: "/submissions" },
+    { icon: BookOpen, label: "All Topics", tone: "text-warning", bg: "bg-warning/15", path: "/topics" },
+    { icon: BarChart3, label: "Announcements", tone: "text-success", bg: "bg-success/15", path: "/announcements" },
+  ];
+  const qaStudent = [
+    { icon: Users, label: "My Team", tone: "text-chart-3", bg: "bg-chart-3/15", path: "/teams" },
+    { icon: FileText, label: "My Submissions", tone: "text-chart-4", bg: "bg-chart-4/15", path: "/submissions" },
+    { icon: BookOpen, label: "Available Topics", tone: "text-warning", bg: "bg-warning/15", path: "/topics" },
+    { icon: BarChart3, label: "Announcements", tone: "text-success", bg: "bg-success/15", path: "/announcements" },
+  ];
+  const quickActions = isAdmin ? qaAdmin : (isEncadrant ? qaEncadrant : qaStudent);
+
+  // Fetch active workflow step independently for ALL users — fast, no role gating
+  useEffect(() => {
+    fetchFromApi("/academic-years/")
+      .then((res: any) => {
+        const list = Array.isArray(res) ? res : (res?.results ?? []);
+        const active = list.find((y: any) => y.active);
+        if (active) {
+          setActiveStep(active.step);
+          setActiveYearLabel(active.label);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
+    if (!profile) return;
     Promise.all([
       fetchFromApi("/departments/").catch(() => []),
       fetchFromApi("/filieres/").catch(() => []),
@@ -174,7 +274,33 @@ export default function DashboardPage() {
       fetchFromApi("/defenses/").catch(() => []),
       fetchFromApi("/announcements/").catch(() => []),
       fetchFromApi("/academic-years/").catch(() => []),
-    ]).then(([deps, fils, tms, tops, defs, fetchedAnns, ays]) => {
+      fetchFromApi("/milestones/").catch(() => null),
+    ]).then(async ([depsRaw, filsRaw, tmsRaw, topsRaw, defsRaw, fetchedAnns, ays, fetchedMilestones]) => {
+      const deps = asApiList<any>(depsRaw);
+      const fils = asApiList<any>(filsRaw);
+      const tms = asApiList<any>(tmsRaw);
+      const tops = asApiList<any>(topsRaw);
+      const defs = asApiList<any>(defsRaw);
+      const allAnns = asApiList<any>(fetchedAnns);
+
+      let myEncadrant = "";
+      let mySupervisedTeams: any[] = [];
+      if (isEncadrant) {
+        const encData = await fetchFromApi("/auth/encadrant-students/").catch(() => ({ teams: [] }));
+        mySupervisedTeams = asApiList<any>(encData.teams ?? encData);
+      }
+
+      if (fetchedMilestones) {
+        const mList = asApiList<any>(fetchedMilestones);
+        if (mList.length > 0) {
+          setMilestones(mList);
+        } else {
+          setMilestones(loadMilestones());
+        }
+      } else {
+        setMilestones(loadMilestones());
+      }
+
       if (isAdmin) {
         setStats([
           { label: "Departments", value: deps.length.toString(), icon: Building2, tone: "text-chart-3", bg: "bg-chart-3/15" },
@@ -184,60 +310,135 @@ export default function DashboardPage() {
           { label: "Defenses", value: defs.filter((d: any) => d.status === "Done").length.toString(), icon: Shield, tone: "text-destructive", bg: "bg-destructive/15" },
           { label: "Approved", value: tops.filter((t: any) => t.status === "Approved" || t.status === "Accepted").length.toString(), icon: CheckCircle2, tone: "text-success", bg: "bg-success/15" },
         ]);
+        setTeams(tms.slice(0, 2));
+      } else if (isEncadrant) {
+        const myDefs = defs.filter((d: any) => mySupervisedTeams.some((team: any) => team.name === d.team));
+        setStats([
+          { label: "My Teams", value: mySupervisedTeams.length.toString(), icon: Users, tone: "text-chart-3", bg: "bg-chart-3/15" },
+          { label: "My Topics", value: tops.filter((t: any) => t.proposer === profile.name).length.toString(), icon: BookOpen, tone: "text-chart-4", bg: "bg-chart-4/15" },
+          { label: "Teams' Defenses", value: myDefs.length.toString(), icon: Shield, tone: "text-warning", bg: "bg-warning/15" },
+          { label: "Total Topics", value: tops.length.toString(), icon: FileText, tone: "text-success", bg: "bg-success/15" },
+        ]);
+        setTeams(mySupervisedTeams);
       } else {
-        const myTeam = tms.length > 0 ? tms[0] : null;
-        const myTopic = tops.find((t:any) => myTeam && t.assignedTeam === myTeam.name);
-        const myDefense = defs.length > 0 ? defs[0] : null;
+        const myTeam = tms.find((t: any) => t.members?.includes(profile.name)) || null;
+        myEncadrant = myTeam?.supervisor || myTeam?.encadrant || "";
+        setMyEncadrantName(myEncadrant);
+        const myTopic = tops.find(
+          (t: any) =>
+            myTeam &&
+            (t.assignedTeam === myTeam.name ||
+              (myTeam.topic && t.title === myTeam.topic))
+        );
+        const myDefense = defs.find((d: any) => myTeam && d.team === myTeam.name) || null;
+
+        const normStr = (s: string) => (s || "").normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        const availableTopics = tops.filter((t: any) =>
+          (t.status === "Approved" || t.status === "Accepted") &&
+          !t.is_hidden &&
+          !t.assignedTeam &&
+          (normStr(t.filiere) === normStr(profile.filiere) || normStr(t.filiere) === normStr(profile.dept) || !profile.filiere)
+        );
+
+        setMyStudentTeam(myTeam || null);
+        setMyStudentTopic(
+          myTopic
+            ? {
+                id: myTopic.id,
+                title: myTopic.title,
+                description: myTopic.description,
+                status: myTopic.status,
+                assignedTeam: myTopic.assignedTeam,
+                filiere: myTopic.filiere,
+                proposer: myTopic.proposer,
+                proposerType: myTopic.proposerType,
+              }
+            : null
+        );
 
         setStats([
           { label: "My Team", value: myTeam ? myTeam.status : "No Team", icon: Users, tone: "text-chart-3", bg: "bg-chart-3/15" },
           { label: "My Topic", value: myTopic ? "Selected" : "Not Selected", icon: BookOpen, tone: "text-chart-4", bg: "bg-chart-4/15" },
           { label: "My Defense", value: myDefense ? myDefense.status : "Pending", icon: Shield, tone: "text-warning", bg: "bg-warning/15" },
-          { label: "Available Topics", value: tops.filter((t: any) => t.status === "Approved" && !t.assignedTeam).length.toString(), icon: FileText, tone: "text-success", bg: "bg-success/15" },
+          { label: "Available Topics", value: availableTopics.length.toString(), icon: FileText, tone: "text-success", bg: "bg-success/15" },
         ]);
+        setTeams(myTeam ? [myTeam] : []);
       }
-      
-      const totalTops = tops.length || 1;
-      const approvedTops = tops.filter((t: any) => t.status === "Approved" || t.status === "Accepted").length;
-      const pendingTops = tops.filter((t: any) => t.status === "Proposed" || t.status === "Pending").length;
-      
-      const totalTms = tms.length || 1;
-      const submittedTms = tms.filter((t: any) => t.status === "Submitted" || t.status === "Done").length;
-      const defensesDone = defs.filter((d: any) => d.status === "Done").length;
+
+      // Topic Overview — scoped to encadrant's teams, or global for admin
+      const overviewTops = isEncadrant
+        ? tops.filter((t: any) => mySupervisedTeams.some((st: any) => st.name === (t.assignedTeam || t.team)))
+        : tops;
+      const overviewTms = isEncadrant ? mySupervisedTeams : tms;
+      const overviewDefs = isEncadrant
+        ? defs.filter((d: any) => mySupervisedTeams.some((st: any) => st.name === d.team))
+        : defs;
+
+      const totalTops = overviewTops.length || 1;
+      const totalOverviewTms = overviewTms.length || 1;
+      const approvedTops = overviewTops.filter((t: any) => t.status === "Approved" || t.status === "Accepted").length;
+      const pendingTops = overviewTops.filter((t: any) => t.status === "Proposed" || t.status === "Pending" || t.status === "Under Review").length;
+      const submittedTms = overviewTms.filter((t: any) => t.status === "Submitted" || t.status === "Done").length;
+      const defensesDone = overviewDefs.filter((d: any) => d.status === "Done").length;
 
       setTopicOverview([
-        ["Approved", `${approvedTops} / ${tops.length}`, `${Math.round((approvedTops/totalTops)*100)}%`, "bg-success"],
-        ["Pending Review", `${pendingTops} / ${tops.length}`, `${Math.round((pendingTops/totalTops)*100)}%`, "bg-warning"],
-        ["Submitted Teams", `${submittedTms} / ${tms.length}`, `${Math.round((submittedTms/totalTms)*100)}%`, "bg-chart-3"],
-        ["Defenses Done", `${defensesDone} / ${tms.length}`, `${Math.round((defensesDone/totalTms)*100)}%`, "bg-chart-4"],
+        ["Approved", `${approvedTops} / ${overviewTops.length}`, `${Math.round((approvedTops / totalTops) * 100)}%`, "bg-success"],
+        ["Pending Review", `${pendingTops} / ${overviewTops.length}`, `${Math.round((pendingTops / totalTops) * 100)}%`, "bg-warning"],
+        ["Submitted Teams", `${submittedTms} / ${overviewTms.length}`, `${Math.round((submittedTms / totalOverviewTms) * 100)}%`, "bg-chart-3"],
+        ["Defenses Done", `${defensesDone} / ${overviewTms.length}`, `${Math.round((defensesDone / totalOverviewTms) * 100)}%`, "bg-chart-4"],
       ]);
 
-      setAnns(fetchedAnns);
-      setTeams(tms);
-      const activeYear = ays.find((y: any) => y.active);
-      if (activeYear) setActiveStep(activeYear.step);
+      const myTeamForStudent = tms.find((t: any) => t.members?.includes(profile.name)) || null;
+
+      const mappedAnns = allAnns.map((a: any) => ({
+        ...a,
+        audience: normalizeAudience(a.audience ?? a.audience_display ?? ""),
+      }));
+
+      const annCtx = {
+        isAdmin,
+        isStudent,
+        isEncadrant,
+        userName: profile?.name || "",
+        myTeam: myTeamForStudent,
+        supervisedTeams: mySupervisedTeams,
+        allTeams: tms,
+      };
+
+      const visibleAnns = sortAnnouncementsByDateThenId(
+        mappedAnns.filter((a: any) => canSeeAnnouncement(a, annCtx))
+      );
+
+      setAnns(visibleAnns.slice(0, 1));
+
+      const aysList = Array.isArray(ays) ? ays : (ays?.results ?? []);
+      const activeYear = aysList.find((y: any) => y.active);
+      if (activeYear) {
+        setActiveStep(activeYear.step);
+        setActiveYearLabel(activeYear.label);
+      }
     });
-  }, []);
+  }, [isAdmin, isEncadrant, isStudent, profile?.name, profile?.dept, profile?.filiere]);
+
+  if (!profile) return null;
+
+  const audienceOptions = isAdmin
+    ? ["All Users", "Students", "Teachers", "Admins"]
+    : ["My Teams", ...teams.map(t => t.name)];
 
   const AnnouncementForm = (
     <>
       <Field label="Title" id="a-title"><input id="a-title" className={inputCls} value={aTitle} onChange={e => setATitle(e.target.value)} required /></Field>
       <Field label="Content" id="a-body"><textarea id="a-body" className={inputCls} value={aBody} onChange={e => setABody(e.target.value)} required rows={3} /></Field>
-    </>
-  );
-
-  const TeamForm = (
-    <>
-      <Field label="Team Name" id="t-name"><input id="t-name" className={inputCls} value={tName} onChange={e => setTName(e.target.value)} required /></Field>
-      <Field label="Supervisor" id="t-sup"><input id="t-sup" className={inputCls} value={tSup} onChange={e => setTSup(e.target.value)} required /></Field>
-      <Field label="Status" id="t-status">
-        <select id="t-status" className={inputCls} value={tStatus} onChange={e => setTStatus(e.target.value)} required>
-          <option value="Active">Active</option>
-          <option value="Submitted">Submitted</option>
-          <option value="Defense Scheduled">Defense Scheduled</option>
-          <option value="Approved">Approved</option>
+      <Field label="Audience" id="a-aud">
+        <select id="a-aud" className={inputCls} value={aAudience} onChange={e => setAAudience(e.target.value)}>
+          {audienceOptions.map(a => <option key={a}>{a}</option>)}
         </select>
       </Field>
+      <label className="mb-5 flex cursor-pointer items-center gap-3 rounded-lg border border-border/60 bg-surface px-4 py-3 text-sm">
+        <input type="checkbox" className="h-4 w-4 accent-primary" checked={aPinned} onChange={e => setAPinned(e.target.checked)} id="a-pin" />
+        <span className="text-muted-foreground">Pin this announcement</span>
+      </label>
     </>
   );
 
@@ -274,11 +475,10 @@ export default function DashboardPage() {
                 </div>
                 <div className="flex flex-wrap gap-2 text-sm text-muted-foreground">
                   <span className="rounded-full border border-border bg-surface px-3 py-1.5">April 23, 2026</span>
-                  <span className="rounded-full border border-border bg-surface px-3 py-1.5">6 active teams</span>
                 </div>
               </div>
               <p className="mt-4 rounded-md border border-border bg-surface px-4 py-2 text-sm text-muted-foreground">
-                Academic Year 2025-2026 — Currently on Step {activeStep}
+                Academic Year {activeYearLabel} — Currently on Step {activeStep}
               </p>
             </div>
           </section>
@@ -303,12 +503,13 @@ export default function DashboardPage() {
                 const end = new Date(m.endDate).getTime();
                 const totalDays = Math.max(1, Math.round((end - start) / MS_PER_DAY));
                 const elapsedDays = Math.max(0, Math.min(totalDays, Math.round((TODAY - start) / MS_PER_DAY)));
+                const remainingDays = Math.max(0, Math.round((end - TODAY) / MS_PER_DAY));
                 const pct = Math.round((elapsedDays / totalDays) * 100);
-                
+
                 const r = 36;
                 const circ = 2 * Math.PI * r;
                 const offset = circ - (pct / 100) * circ;
-                
+
                 const formattedEnd = new Date(m.endDate).toLocaleDateString("en-GB", { day: '2-digit', month: '2-digit', year: 'numeric' });
 
                 return (
@@ -328,29 +529,72 @@ export default function DashboardPage() {
                     </div>
 
                     {/* Circular Progress */}
-                    <div className="flex items-center gap-6">
-                      <div className="relative flex shrink-0 items-center justify-center">
-                        <svg className="h-[84px] w-[84px] -rotate-90 transform" viewBox="0 0 80 80">
-                          <circle cx="40" cy="40" r={r} className="fill-none stroke-secondary" strokeWidth="6" />
-                          <circle cx="40" cy="40" r={r} className="fill-none stroke-chart-3" strokeWidth="6" strokeLinecap="round" style={{ strokeDasharray: circ, strokeDashoffset: offset, transition: "stroke-dashoffset 1s ease-in-out" }} />
-                        </svg>
-                        <div className="absolute flex flex-col items-center justify-center text-center">
-                          <span className="text-lg font-bold text-chart-3 leading-none">{elapsedDays}</span>
-                          <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mt-0.5">days</span>
-                        </div>
-                      </div>
-                      
-                      <div className="flex-1">
-                        <p className="text-sm font-medium text-foreground">Elapsed time</p>
-                        <p className="text-xs text-muted-foreground mt-0.5">On {totalDays} total days</p>
-                        <div className="mt-3 flex items-center gap-2">
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                            <div className="h-full rounded-full bg-chart-3" style={{ width: `${pct}%` }} />
+                    {(() => {
+                      const isEnded = remainingDays === 0;
+                      // Color: ended = grey/muted, urgent (>75%) = red, mid (>50%) = amber, early = green
+                      const ringColor = isEnded
+                        ? { stroke: "#6b7280", text: "#6b7280", bar: "bg-muted-foreground" }
+                        : pct >= 75
+                          ? { stroke: "#ef4444", text: "#ef4444", bar: "bg-destructive" }
+                          : pct >= 50
+                            ? { stroke: "#f59e0b", text: "#f59e0b", bar: "bg-warning" }
+                            : { stroke: "#22c55e", text: "#22c55e", bar: "bg-success" };
+                      // When ended, fill the ring completely but use muted colour
+                      const displayPct = isEnded ? 100 : pct;
+
+                      const bigR = 52;
+                      const bigCirc = 2 * Math.PI * bigR;
+                      const bigOffset = bigCirc - (displayPct / 100) * bigCirc;
+
+                      return (
+                        <div className="flex items-center gap-6">
+                          {/* Big circle */}
+                          <div className="relative flex shrink-0 items-center justify-center">
+                            <svg className="h-[120px] w-[120px] -rotate-90 transform" viewBox="0 0 120 120">
+                              <circle cx="60" cy="60" r={bigR} fill="none" stroke="currentColor" className="text-secondary/60" strokeWidth="8" />
+                              <circle
+                                cx="60" cy="60" r={bigR}
+                                fill="none"
+                                stroke={ringColor.stroke}
+                                strokeWidth="8"
+                                strokeLinecap="round"
+                                style={{
+                                  strokeDasharray: bigCirc,
+                                  strokeDashoffset: bigOffset,
+                                  transition: "stroke-dashoffset 1.2s ease-in-out, stroke 0.6s ease"
+                                }}
+                              />
+                            </svg>
+                            <div className="absolute flex flex-col items-center justify-center text-center">
+                              <span className="text-xl font-extrabold leading-none" style={{ color: ringColor.text }}>
+                                {remainingDays > 0 ? remainingDays : "Ended"}
+                              </span>
+                              {remainingDays > 0 && (
+                                <span className="text-[9px] font-semibold text-muted-foreground uppercase tracking-widest mt-1">
+                                  {remainingDays === 1 ? "day left" : "days left"}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <span className="text-xs font-medium text-muted-foreground">{pct}%</span>
+
+                          <div className="flex-1">
+                            <p className="text-sm font-medium text-foreground">Elapsed time</p>
+                            <p className="text-xs text-muted-foreground mt-0.5">On {totalDays} total days</p>
+                            <div className="mt-3 flex items-center gap-2">
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-1000 ${ringColor.bar}`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                              <span className="text-xs font-semibold" style={{ color: ringColor.text }}>
+                                {isEnded ? "Ended" : `${pct}%`}
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </div>
+                      );
+                    })()}
                   </article>
                 );
               })}
@@ -359,7 +603,7 @@ export default function DashboardPage() {
         </div>
 
         {/* Stats */}
-        <section className={`grid gap-3 sm:grid-cols-2 ${isAdmin ? 'xl:grid-cols-6' : 'xl:grid-cols-4'}`} aria-label="Metrics">
+        <section className={`grid grid-cols-2 gap-3 sm:grid-cols-2 ${isAdmin ? 'md:grid-cols-3 xl:grid-cols-6' : 'md:grid-cols-2 xl:grid-cols-4'}`} aria-label="Metrics">
           {stats.map((item, index) => (
             <article key={index} className="rounded-lg bg-dashboard-card p-4 text-foreground shadow-sm">
               <div className={`mb-5 flex h-9 w-9 items-center justify-center rounded-lg ${item.bg}`}>
@@ -373,15 +617,20 @@ export default function DashboardPage() {
 
         {/* Main Content + Widgets */}
         <div className="grid gap-5 xl:grid-cols-[2fr_0.98fr]">
-          
+
           {/* Left Column */}
           <div className="space-y-5">
-            <Widget title="Announcements" action="View all" onAction={() => navigate("/announcements")}>
-              {anns.length === 0 && <p className="text-sm text-muted-foreground text-center py-2">No announcements.</p>}
+            <Widget title="Latest Announcement" action="View all" onAction={() => navigate("/announcements")}>
+              {anns.length === 0 && <p className="text-sm text-muted-foreground text-center py-2">No announcements yet.</p>}
               {anns.map(a => (
-                <div key={a.id} className="group relative">
-                  <Announcement title={a.title} body={a.body} time={a.time} />
-                  {isAdmin && (
+                <div key={a.id} className={`group relative ${a.pinned ? 'border-l-2 border-warning pl-2' : ''}`}>
+                  {a.pinned && (
+                    <span className="mb-1 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-warning">
+                      <Pin className="h-2.5 w-2.5" /> Pinned
+                    </span>
+                  )}
+                  <Announcement title={a.title} body={a.body} time={a.time} audience={a.audience} author={a.author} />
+                  {(isAdmin || (isEncadrant && a.author === profile.name)) && (
                     <div className="absolute right-2 top-2 hidden gap-1 group-hover:flex">
                       <button onClick={() => openEditA(a)} className="flex h-7 w-7 items-center justify-center rounded bg-surface border border-border text-muted-foreground hover:text-chart-3 transition"><Pencil className="h-3.5 w-3.5" /></button>
                       <button onClick={() => setDelA(a)} className="flex h-7 w-7 items-center justify-center rounded bg-surface border border-border text-muted-foreground hover:text-destructive transition"><Trash2 className="h-3.5 w-3.5" /></button>
@@ -389,7 +638,7 @@ export default function DashboardPage() {
                   )}
                 </div>
               ))}
-              {isAdmin && (
+              {(isAdmin || isEncadrant) && (
                 <button
                   className="mt-2 flex h-9 w-full items-center justify-center gap-2 rounded-md border border-border bg-surface text-sm text-muted-foreground transition hover:bg-secondary hover:text-foreground"
                   type="button"
@@ -400,9 +649,9 @@ export default function DashboardPage() {
               )}
             </Widget>
 
-            {isAdmin && (
-              <Widget title="Recent Teams" action="View all" onAction={() => navigate("/teams")}>
-                {teams.length === 0 && <p className="text-sm text-muted-foreground text-center py-2">No teams.</p>}
+            {(isAdmin || isEncadrant) && (
+              <Widget title="Recent Teams" action="View all" onAction={() => navigate(isAdmin ? "/teams" : "/my-teams")}>
+                {teams.length === 0 && <p className="text-sm text-muted-foreground text-center py-2">No teams to display.</p>}
                 {teams.map((t) => (
                   <div key={t.id} className="group relative flex w-full items-center gap-3 rounded-lg bg-surface p-3 text-left transition hover:bg-secondary">
                     <div className="flex h-8 w-8 items-center justify-center rounded-full bg-chart-3/15 text-chart-3">
@@ -410,31 +659,15 @@ export default function DashboardPage() {
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-semibold">{t.name}</p>
-                      <p className="text-xs text-muted-foreground">{t.supervisor}</p>
+                      <p className="text-xs text-muted-foreground">{t.supervisor || t.encadrant}</p>
                     </div>
-                    <p className={`text-xs text-muted-foreground ${isAdmin ? "pr-14" : ""}`}>{t.status}</p>
-                    
-                    {isAdmin && (
-                      <div className="absolute right-2 top-1/2 -translate-y-1/2 hidden gap-1 group-hover:flex bg-surface p-1 rounded-md shadow-sm">
-                        <button type="button" onClick={() => openEditT(t)} className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-chart-3 transition"><Pencil className="h-3.5 w-3.5" /></button>
-                        <button type="button" onClick={() => setDelT(t)} className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-destructive transition"><Trash2 className="h-3.5 w-3.5" /></button>
-                      </div>
-                    )}
+                    <p className="text-xs text-muted-foreground">{t.status}</p>
                   </div>
                 ))}
-                {isAdmin && (
-                  <button
-                    className="mt-2 flex h-9 w-full items-center justify-center gap-2 rounded-md border border-border bg-surface text-sm text-muted-foreground transition hover:bg-secondary hover:text-foreground"
-                    type="button"
-                    onClick={openAddT}
-                  >
-                    <Plus className="h-4 w-4" /> New Team
-                  </button>
-                )}
               </Widget>
             )}
 
-            {isAdmin && (
+            {(isAdmin || isEncadrant) && (
               <section className="rounded-lg bg-dashboard-card p-6 text-foreground shadow-sm">
                 <h2 className="mb-6 text-lg font-bold">Topic Overview</h2>
                 {topicOverview.map(([label, value, width, color]) => (
@@ -444,10 +677,88 @@ export default function DashboardPage() {
                       <span className="font-mono text-foreground">{value}</span>
                     </div>
                     <div className="h-1.5 overflow-hidden rounded-full bg-secondary">
-                      <div className={`h-full rounded-full ${color}`} style={{ width }} />
+                      <div className={`h-full rounded-full ${color}`} style={{ width: width as string }} />
                     </div>
                   </div>
                 ))}
+              </section>
+            )}
+
+            {isStudent && (
+              <section className="rounded-lg bg-dashboard-card p-6 text-foreground shadow-sm">
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-lg font-bold">My Topic Details</h2>
+                  {myStudentTopic && (
+                    <span className="rounded-full bg-success/15 px-2.5 py-0.5 text-xs font-semibold text-success">
+                      {myStudentTopic.status}
+                    </span>
+                  )}
+                </div>
+
+                {myStudentTopic ? (
+                  <div className="space-y-4">
+                    <div>
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Title</p>
+                      <p className="mt-1 text-base font-bold text-dashboard-foreground">{myStudentTopic.title}</p>
+                    </div>
+                    {myStudentTopic.description && (
+                      <div className="rounded-xl border border-border/50 bg-surface/50 px-4 py-3">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Description</p>
+                        <p className="text-sm leading-relaxed text-muted-foreground whitespace-pre-wrap">{myStudentTopic.description}</p>
+                      </div>
+                    )}
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="rounded-xl bg-surface/50 px-3 py-2.5">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Filière</p>
+                        <p className="mt-0.5 text-sm font-medium">{myStudentTopic.filiere || "—"}</p>
+                      </div>
+                      <div className="rounded-xl bg-surface/50 px-3 py-2.5">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Proposed by</p>
+                        <p className="mt-0.5 text-sm font-medium flex items-center gap-1.5">
+                          <User className="h-3.5 w-3.5 text-chart-3" />
+                          {myStudentTopic.proposer || "—"}
+                          {myStudentTopic.proposerType && (
+                            <span className="text-xs text-muted-foreground">({myStudentTopic.proposerType})</span>
+                          )}
+                        </p>
+                      </div>
+                      {myStudentTeam && (
+                        <div className="rounded-xl bg-surface/50 px-3 py-2.5 sm:col-span-2">
+                          <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Your team</p>
+                          <p className="mt-0.5 text-sm font-medium">{myStudentTeam.name}</p>
+                          {(myStudentTeam.encadrant || myStudentTeam.supervisor) && (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Encadrant: {myStudentTeam.encadrant || myStudentTeam.supervisor}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate("/topics")}
+                      className="text-sm font-semibold text-chart-3 hover:underline"
+                    >
+                      View all topics →
+                    </button>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-border/60 bg-surface/30 px-4 py-6 text-center">
+                    <BookOpen className="mx-auto mb-2 h-8 w-8 text-muted-foreground/40" />
+                    <p className="text-sm text-muted-foreground">
+                      {myStudentTeam
+                        ? "No topic selected yet. Browse available topics and choose one for your team."
+                        : "Join or create a team first, then select a topic during the selection phase."}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => navigate("/topics")}
+                      className="mt-3 inline-flex items-center gap-1 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+                    >
+                      Browse topics
+                    </button>
+                  </div>
+                )}
               </section>
             )}
           </div>
@@ -456,49 +767,57 @@ export default function DashboardPage() {
             {/* PFE Workflow Progress */}
             <section className="self-start rounded-lg bg-dashboard-card p-6 text-foreground shadow-sm">
               <h2 className="mb-7 text-lg font-bold">PFE Workflow Progress</h2>
-              <AcademicWorkflow light activeStep={activeStep} />
+              <AcademicWorkflow activeStep={activeStep} />
             </section>
 
             {/* Quick Actions */}
-            {isAdmin && (
-              <section className="rounded-lg bg-dashboard-card p-6 text-foreground shadow-sm">
-                <h2 className="mb-5 text-lg font-bold">Quick Actions</h2>
-                <div className="grid gap-3 grid-cols-2">
-                  {quickActions.map(({ icon: Icon, label, tone, bg, path }) => (
-                    <button
-                      key={label}
-                      type="button"
-                      onClick={() => navigate(path)}
-                      className="rounded-lg border border-border bg-surface px-4 py-6 text-center text-xs text-muted-foreground transition hover:bg-secondary hover:text-foreground"
-                    >
-                      <span className={`mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-lg ${bg}`}>
-                        <Icon className={`h-5 w-5 ${tone}`} />
-                      </span>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
+            <section className="rounded-lg bg-dashboard-card p-6 text-foreground shadow-sm">
+              <h2 className="mb-5 text-lg font-bold">Quick Actions</h2>
+              <div className="grid gap-3 grid-cols-2">
+                {quickActions.map(({ icon: Icon, label, tone, bg, path }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => navigate(path)}
+                    className="rounded-lg border border-border bg-surface px-4 py-6 text-center text-xs text-muted-foreground transition hover:bg-secondary hover:text-foreground"
+                  >
+                    <span className={`mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-lg ${bg}`}>
+                      <Icon className={`h-5 w-5 ${tone}`} />
+                    </span>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </section>
           </aside>
         </div>
 
       </div>
 
-      <Modal open={openM} onClose={() => setOpenM(false)} title="Add Milestone"><form onSubmit={handleSaveM}>{MilestoneForm}<SubmitBtn label="Add Milestone" /></form></Modal>
-      <Modal open={!!editM} onClose={() => setEditM(null)} title="Edit Milestone"><form onSubmit={handleSaveM}>{MilestoneForm}<SubmitBtn label="Save Changes" /></form></Modal>
-      <ConfirmDialog open={!!delM} title="Delete Milestone" message={`Are you sure you want to delete "${delM?.name}"?`} onConfirm={handleDeleteM} onCancel={() => setDelM(null)} />
+      {isAdmin && <Modal open={openM} onClose={() => setOpenM(false)} title="Add Milestone"><form onSubmit={handleSaveM}>{MilestoneForm}<SubmitBtn label="Add Milestone" /></form></Modal>}
+      {isAdmin && <Modal open={!!editM} onClose={() => setEditM(null)} title="Edit Milestone"><form onSubmit={handleSaveM}>{MilestoneForm}<SubmitBtn label="Save Changes" /></form></Modal>}
+      {isAdmin && <ConfirmDialog open={!!delM} title="Delete Milestone" message={`Are you sure you want to delete "${delM?.name}"?`} onConfirm={handleDeleteM} onCancel={() => setDelM(null)} />}
 
-      <Modal open={openA} onClose={() => setOpenA(false)} title="New Announcement"><form onSubmit={handleSaveA}>{AnnouncementForm}<SubmitBtn label="Post Announcement" /></form></Modal>
-      <Modal open={!!editA} onClose={() => setEditA(null)} title="Edit Announcement"><form onSubmit={handleSaveA}>{AnnouncementForm}<SubmitBtn label="Save Changes" /></form></Modal>
-      <ConfirmDialog open={!!delA} title="Delete Announcement" message={`Are you sure you want to delete "${delA?.title}"?`} onConfirm={handleDeleteA} onCancel={() => setDelA(null)} />
-
-      <Modal open={openT} onClose={() => setOpenT(false)} title="New Team"><form onSubmit={handleSaveT}>{TeamForm}<SubmitBtn label="Add Team" /></form></Modal>
-      <Modal open={!!editT} onClose={() => setEditT(null)} title="Edit Team"><form onSubmit={handleSaveT}>{TeamForm}<SubmitBtn label="Save Changes" /></form></Modal>
-      <ConfirmDialog open={!!delT} title="Delete Team" message={`Are you sure you want to delete "${delT?.name}"?`} onConfirm={handleDeleteT} onCancel={() => setDelT(null)} />
+      {(isAdmin || isEncadrant) && <Modal open={openA} onClose={() => setOpenA(false)} title="New Announcement"><form onSubmit={handleSaveA}>{AnnouncementForm}<SubmitBtn label="Post Announcement" /></form></Modal>}
+      {(isAdmin || isEncadrant) && <Modal open={!!editA} onClose={() => setEditA(null)} title="Edit Announcement"><form onSubmit={handleSaveA}>{AnnouncementForm}<SubmitBtn label="Save Changes" /></form></Modal>}
+      {(isAdmin || isEncadrant) && <ConfirmDialog open={!!delA} title="Delete Announcement" message={`Are you sure you want to delete "${delA?.title}"?`} onConfirm={handleDeleteA} onCancel={() => setDelA(null)} />}
 
     </DashboardLayout>
   );
+}
+
+/** Smart time formatter — ISO → relative or full date */
+function formatTime(raw: string): string {
+  if (!raw) return "";
+  const d = new Date(raw);
+  if (isNaN(d.getTime())) return raw;
+  const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+  const diffMin = Math.floor(diffSec / 60);
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffSec < 60) return "Just now";
+  if (diffMin < 60) return `${diffMin} minute${diffMin === 1 ? "" : "s"} ago`;
+  if (diffHour < 24) return `${diffHour} hour${diffHour === 1 ? "" : "s"} ago`;
+  return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 function Widget({
@@ -525,15 +844,30 @@ function Widget({
   );
 }
 
-function Announcement({ title, body, time }: { title: string; body: string; time: string }) {
+function Announcement({ title, body, time, audience, author }: { title: string; body: string; time: string; audience?: string; author?: string }) {
+  const AC: Record<string, { bg: string; text: string }> = {
+    "All Users": { bg: "bg-chart-3/15", text: "text-chart-3" },
+    Students: { bg: "bg-chart-4/15", text: "text-chart-4" },
+    Teachers: { bg: "bg-success/15", text: "text-success" },
+    Admins: { bg: "bg-warning/15", text: "text-warning" },
+  };
+  const cfg = audience ? (AC[audience] ?? { bg: "bg-surface", text: "text-muted-foreground" }) : null;
+
   return (
     <article className="rounded-lg bg-surface p-3">
       <div className="flex gap-3">
         <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-warning" />
-        <div>
-          <h3 className="text-sm font-semibold">{title}</h3>
+        <div className="flex-1">
+          <div className="mb-1 flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold">{title}</h3>
+            {cfg && <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${cfg.bg} ${cfg.text}`}>{audience}</span>}
+          </div>
           <p className="text-sm text-muted-foreground">{body}</p>
-          <p className="mt-1 text-xs text-muted-foreground">{time}</p>
+          <p className="mt-1.5 text-xs text-muted-foreground flex flex-wrap items-center gap-2">
+            {author && <span>Par: {author}</span>}
+            {author && <span>·</span>}
+            <span>{formatTime(time)}</span>
+          </p>
         </div>
       </div>
     </article>

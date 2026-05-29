@@ -1,14 +1,16 @@
 from rest_framework import viewsets, permissions, views, status
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.contrib.auth.models import User
 from django.db import models
-from .models import Filiere, Team, Topic, Submission, Defense, Department, Announcement, AcademicYear, Message, UserProfile, Notification
+from .models import Filiere, Team, Topic, Submission, Defense, Department, Announcement, AcademicYear, Message, UserProfile, Notification, Milestone
 from .serializers import (
     FiliereSerializer, TeamSerializer, TopicSerializer, SubmissionSerializer,
     DefenseSerializer, DepartmentSerializer, AnnouncementSerializer, AcademicYearSerializer,
-    MessageSerializer, UserProfileSerializer, NotificationSerializer
+    MessageSerializer, UserProfileSerializer, NotificationSerializer, MilestoneSerializer
 )
+from .auth_views import get_whitelist_entry, _student_viewer_filieres
 
 def get_user_responsibilities(user):
     """Helper: returns the list of responsibilities for a user."""
@@ -18,16 +20,331 @@ def get_user_responsibilities(user):
     return profile.responsibilities or []
 
 def is_admin(user):
-    return user.is_staff or (getattr(user, 'profile', None) and user.profile.role == "Admin")
+    profile = getattr(user, 'profile', None)
+    role = (profile.role if profile else '') or ''
+    return user.is_staff or role in ('Admin', 'Administrator')
+
+def is_teacher(user):
+    """Teacher profile role (every teacher is a PFE encadrant)."""
+    profile = getattr(user, 'profile', None)
+    role = (profile.role if profile else '') or ''
+    return role in ('Teacher', 'Encadrant')
+
+
+def is_encadrant(user):
+    """All teachers supervise PFE teams; admins have full access."""
+    return is_admin(user) or is_teacher(user)
+
 
 def is_chef_filiere(user):
     return is_admin(user) or "Chef_Filiere" in get_user_responsibilities(user)
 
-def is_encadrant(user):
-    return is_admin(user) or "Encadrant" in get_user_responsibilities(user)
 
 def is_chef_departement(user):
     return is_admin(user) or "Chef_Departement" in get_user_responsibilities(user)
+
+
+def check_member_conflicts(new_members: list, exclude_team_id=None) -> list:
+    """Returns list of member names already in another team."""
+    conflicts = []
+    for member in new_members:
+        qs = Team.objects.filter(members__contains=member)
+        if exclude_team_id:
+            qs = qs.exclude(id=exclude_team_id)
+        if qs.exists():
+            conflicts.append(member)
+    return conflicts
+
+
+def _norm_filiere(name: str) -> str:
+    if not name:
+        return ""
+    import unicodedata
+    return unicodedata.normalize('NFD', name).encode('ascii', 'ignore').decode('utf-8').lower().strip()
+
+
+def _filieres_match(a: str, b: str) -> bool:
+    return _norm_filiere(a) == _norm_filiere(b)
+
+
+def _get_user_filieres(user) -> list:
+    from .auth_views import get_whitelist_entry
+    entry = get_whitelist_entry(user)
+    if entry:
+        return entry.get_filieres()
+    return []
+
+
+def _user_in_team_filiere(user, team_filiere: str) -> bool:
+    if not team_filiere:
+        return True
+    user_filieres = _get_user_filieres(user)
+    if not user_filieres:
+        return False
+    return any(_filieres_match(f, team_filiere) for f in user_filieres)
+
+
+def _display_name(user) -> str:
+    return (user.first_name or user.username or "").strip()
+
+
+def _norm_person_name(name: str) -> str:
+    if not name:
+        return ""
+    import unicodedata
+    return unicodedata.normalize('NFD', name).encode('ascii', 'ignore').decode('utf-8').lower().strip()
+
+
+def _contact_profile_payload(display_name: str):
+    """Resolve a display name to profile fields for the directory / messaging UI."""
+    from .models import WhitelistedUser
+
+    name = (display_name or "").strip()
+    if not name:
+        return None
+    name_norm = _norm_person_name(name)
+
+    for entry in WhitelistedUser.objects.filter(is_active=True):
+        if _norm_person_name(entry.full_name) == name_norm:
+            return {
+                'full_name': entry.full_name,
+                'email': entry.email or '',
+                'role': entry.role,
+                'code_apogee': entry.code_apogee or '',
+                'filiere': entry.filiere or '',
+                'filieres': entry.get_filieres(),
+                'department': entry.department or '',
+                'responsibilities': entry.responsibilities or [],
+                'is_active': entry.is_active,
+            }
+
+    for u in User.objects.filter(is_active=True).select_related('profile'):
+        if _norm_person_name(_display_name(u)) != name_norm:
+            continue
+        prof = getattr(u, 'profile', None)
+        entry = None
+        from .auth_views import get_whitelist_entry
+        entry = get_whitelist_entry(u)
+        return {
+            'full_name': _display_name(u),
+            'email': u.email or '',
+            'role': prof.role if prof else 'Student',
+            'code_apogee': prof.code_apogee if prof else '',
+            'filiere': entry.filiere if entry else '',
+            'filieres': entry.get_filieres() if entry else [],
+            'department': prof.department if prof else '',
+            'responsibilities': prof.responsibilities if prof else [],
+            'is_active': u.is_active,
+        }
+    return None
+
+
+def _participant_q(display_name: str):
+    """Messages where this person is sender or receiver (case-insensitive)."""
+    name = (display_name or '').strip()
+    return models.Q(sender__iexact=name) | models.Q(receiver__iexact=name)
+
+
+def _is_message_sender(user, message) -> bool:
+    """True when the authenticated user sent this message."""
+    name = _display_name(user)
+    if not name:
+        return False
+    return _norm_person_name(message.sender) == _norm_person_name(name)
+
+
+def _get_message_thread_partners(user) -> list:
+    """Anyone the user already has a direct message thread with."""
+    name = _display_name(user)
+    me_norm = _norm_person_name(name)
+    partners: dict[str, str] = {}
+    for msg in Message.objects.filter(_participant_q(name), chat_type=Message.CHAT_DIRECT):
+        if _norm_person_name(msg.sender) == me_norm:
+            other = (msg.receiver or '').strip()
+        else:
+            other = (msg.sender or '').strip()
+        if other and _norm_person_name(other) != me_norm:
+            partners[_norm_person_name(other)] = other
+    return list(partners.values())
+
+
+def _user_accessible_teams(user):
+    """Teams whose group chat this user can see."""
+    me = _display_name(user)
+    profile = getattr(user, 'profile', None)
+    role = profile.role if profile else 'Student'
+
+    if is_admin(user):
+        return list(Team.objects.all().order_by('name'))
+
+    if role == 'Teacher' or is_encadrant(user):
+        return list(Team.objects.filter(encadrant__iexact=me).order_by('name'))
+
+    for team in Team.objects.all():
+        if me in (team.members or []):
+            return [team]
+    return []
+
+
+def _team_payload(team) -> dict:
+    return {
+        'name': team.name,
+        'filiere': team.filiere or '',
+        'members': team.members or [],
+        'encadrant': team.encadrant or '',
+        'status': team.status or '',
+    }
+
+
+def _get_allowed_team_groups(user) -> list:
+    return [_team_payload(t) for t in _user_accessible_teams(user)]
+
+
+def _can_access_team(user, team_name: str) -> bool:
+    if not team_name:
+        return False
+    target = _norm_person_name(team_name)
+    for team in _user_accessible_teams(user):
+        if _norm_person_name(team.name) == target:
+            return True
+    return False
+
+
+def _can_message_team(user, team_name: str) -> bool:
+    return _can_access_team(user, team_name)
+
+
+def _add_admin_contacts(contacts: dict, me_norm: str):
+    """Students and teachers can reach administrators."""
+    from .models import WhitelistedUser
+
+    for u in User.objects.filter(is_active=True).select_related('profile'):
+        prof = getattr(u, 'profile', None)
+        role = (prof.role if prof else '') or ''
+        if role in ('Admin', 'Administrator') or u.is_staff:
+            display = _display_name(u)
+            key = _norm_person_name(display)
+            if key and key != me_norm:
+                contacts[key] = display
+    for entry in WhitelistedUser.objects.filter(is_active=True, role='Admin'):
+        key = _norm_person_name(entry.full_name)
+        if key and key != me_norm:
+            contacts[key] = entry.full_name
+
+
+def _lookup_person_role(name: str) -> str:
+    """Resolve role by display name (whitelist, user profile, or team encadrant)."""
+    from .models import WhitelistedUser
+
+    n = (name or '').strip()
+    if not n:
+        return ''
+    n_norm = _norm_person_name(n)
+
+    for entry in WhitelistedUser.objects.filter(is_active=True):
+        if _norm_person_name(entry.full_name) == n_norm:
+            return entry.role or ''
+
+    for u in User.objects.filter(is_active=True).select_related('profile'):
+        if _norm_person_name(_display_name(u)) == n_norm:
+            prof = getattr(u, 'profile', None)
+            return (prof.role if prof else '') or ''
+
+    if Team.objects.filter(encadrant__iexact=n).exists():
+        return 'Teacher'
+    return ''
+
+
+def _is_student_name(name: str) -> bool:
+    """True if this person should only be reached via team group chat."""
+    role = _lookup_person_role(name)
+    if role == 'Student':
+        return True
+    if role in ('Teacher', 'Encadrant', 'Admin', 'Administrator'):
+        return False
+    return Team.objects.filter(members__contains=(name or '').strip()).exists()
+
+
+def _iter_teacher_names():
+    """All active teacher / encadrant display names."""
+    from .models import WhitelistedUser
+
+    seen: set[str] = set()
+    for entry in WhitelistedUser.objects.filter(is_active=True, role__in=('Teacher', 'Encadrant')):
+        key = _norm_person_name(entry.full_name)
+        if key and key not in seen:
+            seen.add(key)
+            yield entry.full_name
+    for u in User.objects.filter(is_active=True).select_related('profile'):
+        prof = getattr(u, 'profile', None)
+        if not prof or prof.role not in ('Teacher', 'Encadrant'):
+            continue
+        display = _display_name(u)
+        key = _norm_person_name(display)
+        if key and key not in seen:
+            seen.add(key)
+            yield display
+
+
+def _is_teacher_name(name: str) -> bool:
+    role = _lookup_person_role(name)
+    return role in ('Teacher', 'Encadrant')
+
+
+def _is_admin_name(name: str) -> bool:
+    role = _lookup_person_role(name)
+    return role in ('Admin', 'Administrator')
+
+
+def _get_allowed_message_contacts(user) -> list:
+    """
+    Direct messaging:
+    - Admin ↔ encadrant (teachers) only
+    - Students: team groups only (no direct)
+    - Encadrant: admins only (reply to admin)
+    """
+    me = _display_name(user)
+    me_norm = _norm_person_name(me)
+    contacts: dict[str, str] = {}
+
+    def add(name: str):
+        n = (name or '').strip()
+        if not n or _norm_person_name(n) == me_norm:
+            return
+        if _is_student_name(n):
+            return
+        contacts[_norm_person_name(n)] = n
+
+    if is_admin(user):
+        for name in _iter_teacher_names():
+            add(name)
+        for partner in _get_message_thread_partners(user):
+            if _is_teacher_name(partner):
+                add(partner)
+    elif is_teacher(user) or is_encadrant(user):
+        _add_admin_contacts(contacts, me_norm)
+        for partner in _get_message_thread_partners(user):
+            if _is_admin_name(partner):
+                add(partner)
+
+    return sorted(contacts.values(), key=str.lower)
+
+
+def _can_message_user(user, other_name: str) -> bool:
+    if not other_name or _is_student_name(other_name):
+        return False
+    other_norm = _norm_person_name(other_name)
+    return any(_norm_person_name(c) == other_norm for c in _get_allowed_message_contacts(user))
+
+
+def _mark_team_messages_read(user, team_name: str):
+    name = _display_name(user)
+    for msg in Message.objects.filter(chat_type=Message.CHAT_TEAM, receiver__iexact=team_name):
+        readers = list(msg.read_by or [])
+        if name not in readers:
+            readers.append(name)
+            msg.read_by = readers
+            msg.save(update_fields=['read_by'])
 
 
 class IsAdminOrReadOnly(permissions.BasePermission):
@@ -62,21 +379,90 @@ class TeamViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
     serializer_class = TeamSerializer
 
     def get_queryset(self):
-        # All authenticated users can view all teams
-        return self.queryset.all()
+        user = self.request.user
+        if not user.is_authenticated:
+            return self.queryset.none()
+
+        # Admin sees everything
+        if is_admin(user):
+            return self.queryset.all()
+
+        user_name = user.first_name or user.username
+        user_profile = getattr(user, 'profile', None)
+        user_role = user_profile.role if user_profile else ""
+
+        # Teachers (Encadrants) see ONLY their supervised teams (assigned by admin)
+        if user_role == "Teacher" or is_encadrant(user):
+            return self.queryset.filter(encadrant__iexact=user_name)
+
+        # Students: actual team membership ALWAYS takes priority
+        # Check if student is already in a team (admin may have assigned them)
+        member_team = self.queryset.filter(members__contains=user_name).first()
+        if member_team and member_team.filiere:
+            return self.queryset.filter(filiere=member_team.filiere)
+
+        # No team yet — fall back to whitelist / team filière so they can browse
+        filieres = _student_viewer_filieres(user)
+        if filieres:
+            q = models.Q()
+            for f in filieres:
+                q |= models.Q(filiere__iexact=f)
+            return self.queryset.filter(q)
+
+        # Last fallback: only teams they are a member of
+        return self.queryset.filter(members__contains=user_name)
+
+    def destroy(self, request, *args, **kwargs):
+        if not is_admin(request.user):
+            return Response(
+                {'error': 'Permission denied. Only administrators can delete teams.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().destroy(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        """Validate one-team-per-student before saving edits."""
+        if not is_admin(request.user):
+            user_name = request.user.first_name or request.user.username
+            instance = self.get_object()
+            if user_name not in (instance.members or []):
+                return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        
+        new_name = request.data.get('name', instance.name)
+        if new_name != instance.name and Team.objects.filter(name__iexact=new_name).exists():
+            return Response(
+                {'error': f'Team with name "{new_name}" already exists.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        new_members = request.data.get('members', instance.members)
+        if isinstance(new_members, list):
+            conflicts = check_member_conflicts(new_members, exclude_team_id=instance.id)
+            if conflicts:
+                return Response(
+                    {'error': f'{", ".join(conflicts)} is already in another team. A student can only be in one team.'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        return Response(serializer.data)
 
     @action(detail=True, methods=['post'], url_path='assign-encadrant')
     def assign_encadrant(self, request, pk=None):
-        """Allows a Chef de Filière to assign an encadrant to a team."""
-        if not is_chef_filiere(request.user):
-            return Response({'error': 'Permission denied. Chef de Filière role required.'}, status=status.HTTP_403_FORBIDDEN)
+        """Allows Admin to assign an encadrant to a team."""
+        if not is_admin(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
         team = self.get_object()
         encadrant_name = request.data.get('encadrant')
-        if not encadrant_name:
+        if encadrant_name is None:
             return Response({'error': 'encadrant field is required.'}, status=status.HTTP_400_BAD_REQUEST)
         team.encadrant = encadrant_name
         team.save()
-        return Response({'message': f'Encadrant "{encadrant_name}" assigned to team "{team.name}".'})
+        return Response({'message': f'Encadrant "{encadrant_name}" assigned to team "{team.name}".', 'team': TeamSerializer(team).data})
 
     @action(detail=False, methods=['post'], url_path='create-with-invites')
     def create_with_invites(self, request):
@@ -86,6 +472,10 @@ class TeamViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
 
         data = request.data
         name = data.get('name')
+        
+        if Team.objects.filter(name__iexact=name).exists():
+            return Response({'error': f'Team with name "{name}" already exists.'}, status=status.HTTP_400_BAD_REQUEST)
+
         filiere = data.get('filiere')
         status_val = data.get('status', 'Forming')
         topic = data.get('topic', '')
@@ -94,9 +484,34 @@ class TeamViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
 
         leader_name = user_name
 
+        if not is_admin(request.user) and filiere:
+            creator_filieres = _get_user_filieres(request.user)
+            if creator_filieres and not any(_filieres_match(f, filiere) for f in creator_filieres):
+                return Response(
+                    {'error': 'You can only create teams in your own filière.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         # Admin: direct member assignment (no invitations)
         if is_admin(request.user) and direct_members:
             members_list = [m.strip() for m in direct_members if m.strip()]
+            # Enforce one-team-per-student
+            conflicts = check_member_conflicts(members_list)
+            if conflicts:
+                return Response(
+                    {'error': f'{', '.join(conflicts)} is already in another team. A student can only be in one team.'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            if filiere:
+                for member_name in members_list:
+                    member_user = User.objects.filter(
+                        models.Q(first_name=member_name) | models.Q(username=member_name)
+                    ).first()
+                    if member_user and not _user_in_team_filiere(member_user, filiere):
+                        return Response(
+                            {'error': f'{member_name} is not in filière "{filiere}".'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
             team = Team.objects.create(
                 owner=request.user,
                 name=name,
@@ -124,6 +539,8 @@ class TeamViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
                 target_name = target_user.first_name or target_user.username
                 if Team.objects.filter(members__contains=target_name).exists():
                     continue  # Skip users already in a team
+                if not _user_in_team_filiere(target_user, filiere):
+                    continue  # Same filière only
 
             Notification.objects.create(
                 user=target_user,
@@ -167,6 +584,8 @@ class TeamViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
                 target_name = target_user.first_name or target_user.username
                 if Team.objects.filter(members__contains=target_name).exists():
                     continue  # Skip users already in a team
+                if not _user_in_team_filiere(target_user, team.filiere):
+                    continue  # Same filière only
             
             Notification.objects.create(
                 user=target_user,
@@ -183,25 +602,190 @@ class TopicViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
     queryset = Topic.objects.all()
     serializer_class = TopicSerializer
 
+    def _get_whitelist_entry(self, user):
+        """Find the whitelist entry for this user (email-based for teachers, code_apogee for students)."""
+        from .models import WhitelistedUser
+        if user.email:
+            try:
+                return WhitelistedUser.objects.get(email__iexact=user.email, is_active=True)
+            except WhitelistedUser.DoesNotExist:
+                pass
+        try:
+            return WhitelistedUser.objects.get(code_apogee=user.username, is_active=True)
+        except WhitelistedUser.DoesNotExist:
+            return None
+
+    def _get_user_filieres(self, user):
+        """Return list of filières this user has access to (normalized set)."""
+        entry = self._get_whitelist_entry(user)
+        if entry:
+            return entry.get_filieres()
+        # Fallback: check team membership
+        user_name = user.first_name or user.username
+        team = Team.objects.filter(members__contains=user_name).first()
+        if team and team.filiere:
+            return [team.filiere]
+        return []
+
+    def _normalize_filiere(self, name):
+        """Normalize filière name for comparison (strip accents, lowercase)."""
+        import unicodedata
+        if not name:
+            return ""
+        nfkd = unicodedata.normalize('NFKD', name)
+        return ''.join(c for c in nfkd if not unicodedata.combining(c)).lower().strip()
+
+    def _filiere_qs_filter(self, filieres):
+        """Build a Q filter that matches any of the given filières (accent-insensitive)."""
+        if not filieres:
+            return models.Q(pk__in=[])  # empty result
+        q = models.Q()
+        for f in filieres:
+            q |= models.Q(filiere__iexact=f)
+        return q
+
+    def _get_dept_filieres(self, department):
+        """Get all filières belonging to a department (from Filiere model or whitelist inference)."""
+        from .models import Filiere, WhitelistedUser
+        filiere_names = list(Filiere.objects.filter(
+            department__iexact=department
+        ).values_list('name', flat=True))
+        if filiere_names:
+            return filiere_names
+        # Infer from whitelist: anyone with this department has a filière listed
+        return list(WhitelistedUser.objects.filter(
+            department__iexact=department, is_active=True
+        ).exclude(filiere='').exclude(filiere__isnull=True
+        ).values_list('filiere', flat=True).distinct())
+
     def get_queryset(self):
         user = self.request.user
         if not user.is_authenticated:
             return self.queryset.none()
-        if is_admin(user) or is_chef_filiere(user) or is_encadrant(user) or is_chef_departement(user):
-            return self.queryset.all()
+
+        visible_qs = self.queryset.all() if is_admin(user) else self.queryset.filter(is_hidden=False)
+
+        # Admin: see everything (including hidden)
+        if is_admin(user):
+            return visible_qs
+
+        # Chef Département: see all topics in their department's filières
+        if is_chef_departement(user):
+            entry = self._get_whitelist_entry(user)
+            dept = entry.department if entry else ''
+            if dept:
+                dept_filieres = self._get_dept_filieres(dept)
+                if dept_filieres:
+                    return visible_qs.filter(self._filiere_qs_filter(dept_filieres)).distinct()
+            return visible_qs
+
+        # Chef Filière / Encadrant: see topics in their filière(s) only
+        if is_chef_filiere(user) or is_encadrant(user):
+            user_filieres = self._get_user_filieres(user)
+            if user_filieres:
+                return visible_qs.filter(self._filiere_qs_filter(user_filieres)).distinct()
+            return visible_qs
+
+        # Student: see Approved topics in their filière + own proposals + team's selected topic
         user_name = user.first_name or user.username
+        user_filieres = self._get_user_filieres(user)
         user_teams = Team.objects.filter(members__contains=user_name).values_list('name', flat=True)
-        return self.queryset.filter(
-            models.Q(owner=user) | 
-            models.Q(status='Approved') | 
+        return visible_qs.filter(
+            (models.Q(status='Approved') & self._filiere_qs_filter(user_filieres)) |
+            models.Q(owner=user) |
             models.Q(assignedTeam__in=user_teams)
         ).distinct()
 
+    def perform_create(self, serializer):
+        user = self.request.user
+        user_name = user.first_name or user.username
+
+        # Resolve the authoritative filière from whitelist (fixes empty/mismatched filière from frontend)
+        from .models import WhitelistedUser
+        authoritative_filiere = serializer.validated_data.get('filiere', '')
+        if not authoritative_filiere:
+            entry = get_whitelist_entry(user)
+            if entry:
+                filieres = entry.get_filieres()
+                authoritative_filiere = filieres[0] if filieres else (entry.filiere or '')
+            if not authoritative_filiere:
+                user_filieres = _get_user_filieres(user)
+                authoritative_filiere = user_filieres[0] if user_filieres else ''
+
+        # Admin can always create topics (auto-approved)
+        if is_admin(user):
+            serializer.save(owner=user, status='Approved', filiere=authoritative_filiere)
+            return
+        # Non-admin: only allowed during Step 2 (Topic Proposal)
+        active_year = AcademicYear.objects.filter(active=True).first()
+        if not active_year or active_year.step != 2:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Topic proposals are only allowed during Step 2 (Topic Proposal).")
+        # Encadrant/Chef topics are auto-approved; student topics need review
+        if is_encadrant(user) or is_chef_filiere(user):
+            serializer.save(owner=user, status='Approved', filiere=authoritative_filiere,
+                            proposer=user_name, proposerType='Teacher')
+        else:
+            serializer.save(owner=user, status='Proposed', filiere=authoritative_filiere,
+                            proposer=user_name, proposerType='Student')
+
+    def update(self, request, *args, **kwargs):
+        """Non-admin users can only edit topics during Step 2."""
+        if not is_admin(request.user):
+            active_year = AcademicYear.objects.filter(active=True).first()
+            if not active_year or active_year.step != 2:
+                return Response(
+                    {'error': 'Topic modifications are only allowed during Step 2 (Topic Proposal).'},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        """Non-admin users can only edit topics during Step 2. Only admin may hide topics."""
+        if 'is_hidden' in request.data and not is_admin(request.user):
+            return Response({'error': 'Only administrators can hide topics.'}, status=status.HTTP_403_FORBIDDEN)
+        if not is_admin(request.user):
+            active_year = AcademicYear.objects.filter(active=True).first()
+            if not active_year or active_year.step != 2:
+                return Response(
+                    {'error': 'Topic modifications are only allowed during Step 2 (Topic Proposal).'},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        topic = self.get_object()
+        if not is_admin(request.user) and topic.owner_id != request.user.id:
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
+
+    @action(detail=False, methods=['post'], url_path='bulk-visibility')
+    def bulk_visibility(self, request):
+        """Admin: hide or show all approved topics (optional filière filter)."""
+        if not is_admin(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
+
+        hide = request.data.get('hide', True)
+        status_filter = request.data.get('status', 'Approved')
+        filiere = (request.data.get('filiere') or '').strip()
+
+        qs = Topic.objects.filter(status=status_filter)
+        if filiere and filiere.lower() != 'all':
+            qs = qs.filter(filiere__iexact=filiere)
+
+        count = qs.update(is_hidden=bool(hide))
+        verb = 'hidden from' if hide else 'visible to'
+        return Response({
+            'message': f'{count} topic(s) are now {verb} all users.',
+            'count': count,
+            'is_hidden': bool(hide),
+        })
+
     @action(detail=True, methods=['post'], url_path='validate')
     def validate_topic(self, request, pk=None):
-        """Allows a Chef de Filière to approve or reject a topic."""
-        if not is_chef_filiere(request.user):
-            return Response({'error': 'Permission denied. Chef de Filière role required.'}, status=status.HTTP_403_FORBIDDEN)
+        """Allows Admin or Chef de Filière to approve or reject a topic."""
+        if not (is_admin(request.user) or is_chef_filiere(request.user)):
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
         topic = self.get_object()
         decision = request.data.get('decision')  # 'Approved' or 'Rejected'
         if decision not in ['Approved', 'Rejected']:
@@ -212,17 +796,113 @@ class TopicViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='select')
     def select_topic(self, request, pk=None):
-        """First Come First Served: An Etudiant's team selects an approved topic."""
+        """First Come First Served: A team selects an approved topic.
+        Students: only during Step 3. Admin: anytime."""
+        # Admin can assign topics to teams at any time; students only during Step 3
+        if not is_admin(request.user):
+            active_year = AcademicYear.objects.filter(active=True).first()
+            if not active_year or active_year.step != 3:
+                return Response(
+                    {'error': 'Topic selection is only available during Step 3 (Topic Selection).'},
+                    status=status.HTTP_403_FORBIDDEN
+                )
         topic = self.get_object()
         if topic.status != 'Approved':
             return Response({'error': 'This topic is not available for selection.'}, status=status.HTTP_400_BAD_REQUEST)
         if topic.assignedTeam:
             return Response({'error': 'This topic has already been selected by another team.'}, status=status.HTTP_409_CONFLICT)
         team_name = request.data.get('team_name')
+        if not team_name:
+            return Response({'error': 'team_name is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        # FIFO: assign topic to team
         topic.assignedTeam = team_name
         topic.status = 'Selected'
         topic.save()
+        # Also update the team's topic field
+        team = Team.objects.filter(name=team_name).first()
+        if team:
+            team.topic = topic.title
+            team.save()
         return Response({'message': f'Topic "{topic.title}" successfully selected by team "{team_name}".'})
+
+    @action(detail=True, methods=['post'], url_path='deselect')
+    def deselect_topic(self, request, pk=None):
+        """Release a topic selection — returns it to Approved (available again).
+        Allowed: the student whose team owns the topic, or admin."""
+        topic = self.get_object()
+        if topic.status not in ('Selected', 'Locked'):
+            return Response({'error': 'This topic is not currently selected.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        user = request.user
+        user_name = user.first_name or user.username
+
+        # Permission: admin always; student only if it's their team's topic
+        if not is_admin(user):
+            user_teams = list(Team.objects.filter(members__contains=user_name).values_list('name', flat=True))
+            if topic.assignedTeam not in user_teams:
+                return Response(
+                    {'error': "You can only remove your own team's topic selection."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        # Clear the team's topic field
+        prev_team_name = topic.assignedTeam
+        team = Team.objects.filter(name=prev_team_name).first()
+        if team:
+            team.topic = ''
+            team.save()
+
+        # Reset topic to Approved so other teams can select it
+        topic.assignedTeam = None
+        topic.status = 'Approved'
+        topic.save()
+
+        return Response({'message': f'Topic "{topic.title}" has been released and is available again.'})
+
+
+class TopicImportView(views.APIView):
+    """
+    POST /api/topics/import/
+    Admin-only bulk import of topics from CSV (parsed on frontend).
+    Expected JSON: [{ "filiere": "...", "title": "...", "description": "..." }, ...]
+    All imported topics are created with status='Approved' (go directly to Available).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not is_admin(request.user):
+            return Response({'error': 'Admin only.'}, status=status.HTTP_403_FORBIDDEN)
+
+        items = request.data if isinstance(request.data, list) else request.data.get('topics', [])
+        if not items:
+            return Response({'error': 'No data provided.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        created, errors = 0, []
+        for i, item in enumerate(items):
+            filiere = str(item.get('filiere', '')).strip()
+            title = str(item.get('title', '')).strip()
+            description = str(item.get('description', '')).strip()
+
+            if not filiere or not title:
+                errors.append({'row': i + 1, 'reason': 'filiere and title are required.'})
+                continue
+
+            Topic.objects.create(
+                owner=request.user,
+                title=title,
+                description=description or title,
+                filiere=filiere,
+                proposer='Admin Import',
+                proposerType='Teacher',
+                status='Approved',
+            )
+            created += 1
+
+        return Response({
+            'message': f'Import complete: {created} topics created, {len(errors)} errors.',
+            'created': created,
+            'errors': errors,
+        }, status=status.HTTP_201_CREATED if created else status.HTTP_400_BAD_REQUEST)
 
 
 class SubmissionViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
@@ -278,6 +958,30 @@ class DefenseViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
             return Response({'error': 'Permission denied. Admin or Chef de Département role required.'}, status=status.HTTP_403_FORBIDDEN)
         return super().create(request, *args, **kwargs)
 
+    def update(self, request, *args, **kwargs):
+        if not (is_admin(request.user) or is_chef_departement(request.user)):
+            return Response(
+                {'error': 'Permission denied. Admin or Chef de Département role required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if not (is_admin(request.user) or is_chef_departement(request.user)):
+            return Response(
+                {'error': 'Permission denied. Admin or Chef de Département role required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if not (is_admin(request.user) or is_chef_departement(request.user)):
+            return Response(
+                {'error': 'Permission denied. Admin or Chef de Département role required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().destroy(request, *args, **kwargs)
+
 
 class DepartmentViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated, IsAdminOrReadOnly]
@@ -286,36 +990,215 @@ class DepartmentViewSet(viewsets.ModelViewSet):
 
 
 class AnnouncementViewSet(viewsets.ModelViewSet):
-    permission_classes = [permissions.IsAuthenticated, IsAdminOrReadOnly]
+    permission_classes = [permissions.IsAuthenticated]
     queryset = Announcement.objects.all()
     serializer_class = AnnouncementSerializer
 
     def create(self, request, *args, **kwargs):
-        """Only Admin, Chef de Département, or Chef de Filière can publish announcements."""
-        if not (is_admin(request.user) or is_chef_departement(request.user) or is_chef_filiere(request.user)):
-            return Response({'error': 'Permission denied. Only Admins and Chefs can publish announcements.'}, status=status.HTTP_403_FORBIDDEN)
+        """Admin, Chef de Département, Chef de Filière, and Encadrants can publish announcements."""
+        if not (is_admin(request.user) or is_chef_departement(request.user) or is_chef_filiere(request.user) or is_encadrant(request.user)):
+            return Response({'error': 'Permission denied. Only Admins, Chefs, and Encadrants can publish announcements.'}, status=status.HTTP_403_FORBIDDEN)
         return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        """Only Admin, Chef, or the author can edit announcements."""
+        announcement = self.get_object()
+        author_name = request.user.first_name or request.user.username
+        if not (is_admin(request.user) or announcement.author == author_name):
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        """Only Admin or the author can delete announcements."""
+        announcement = self.get_object()
+        author_name = request.user.first_name or request.user.username
+        if not (is_admin(request.user) or announcement.author == author_name):
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
 
 
 class AcademicYearViewSet(viewsets.ModelViewSet):
-    queryset = AcademicYear.objects.all()
+    queryset = AcademicYear.objects.all().order_by('-active', '-label')
     serializer_class = AcademicYearSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _admin_required(self, request):
+        if not is_admin(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
+        return None
+
+    def create(self, request, *args, **kwargs):
+        denied = self._admin_required(request)
+        if denied:
+            return denied
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        denied = self._admin_required(request)
+        if denied:
+            return denied
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        denied = self._admin_required(request)
+        if denied:
+            return denied
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        denied = self._admin_required(request)
+        if denied:
+            return denied
+        return super().destroy(request, *args, **kwargs)
+
+    def _deactivate_others(self, keep_pk):
+        AcademicYear.objects.exclude(pk=keep_pk).update(active=False)
+
+    def perform_create(self, serializer):
+        instance = serializer.save()
+        if instance.active:
+            self._deactivate_others(instance.pk)
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        if instance.active:
+            self._deactivate_others(instance.pk)
 
 
 class MessageViewSet(viewsets.ModelViewSet):
-    """Direct messaging between users."""
+    """Direct and team group messaging."""
     serializer_class = MessageSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    def _get_name(self):
+        return _display_name(self.request.user)
+
     def get_queryset(self):
-        user = self.request.user
-        name = user.first_name or user.username
-        return Message.objects.filter(sender=name) | Message.objects.filter(receiver=name)
+        name = self._get_name()
+        if not name:
+            return Message.objects.none()
+
+        team_names = [t.name for t in _user_accessible_teams(self.request.user)]
+        team_q = (
+            models.Q(chat_type=Message.CHAT_TEAM, receiver__in=team_names)
+            if team_names
+            else models.Q(pk__in=[])
+        )
+
+        direct_q = models.Q(chat_type=Message.CHAT_DIRECT) & _participant_q(name)
+
+        # Student: team groups only
+        if not (is_admin(self.request.user) or is_teacher(self.request.user) or is_encadrant(self.request.user)):
+            return Message.objects.filter(team_q).order_by('timestamp')
+
+        # Admin & encadrant: team groups + direct (admin ↔ encadrant)
+        return Message.objects.filter(team_q | direct_q).order_by('timestamp')
+
+    @action(detail=False, methods=['get'], url_path='allowed-contacts')
+    def allowed_contacts(self, request):
+        profile = getattr(request.user, 'profile', None)
+        role = profile.role if profile else 'Student'
+        names = _get_allowed_message_contacts(request.user)
+        teams = _get_allowed_team_groups(request.user)
+        details = []
+        seen = set()
+        for name in names:
+            payload = _contact_profile_payload(name)
+            if not payload:
+                continue
+            key = _norm_person_name(payload.get('full_name') or name)
+            if key in seen:
+                continue
+            seen.add(key)
+            details.append(payload)
+        return Response({
+            'role': role,
+            'contacts': names,
+            'teams': teams,
+            'contact_details': details,
+        })
+
+    @action(detail=False, methods=['post'], url_path='mark-team-read')
+    def mark_team_read(self, request):
+        team_name = (request.data.get('team') or '').strip()
+        if not _can_access_team(request.user, team_name):
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        _mark_team_messages_read(request.user, team_name)
+        return Response({'message': f'Team chat "{team_name}" marked as read.'})
+
+    def create(self, request, *args, **kwargs):
+        receiver = (request.data.get('receiver') or '').strip()
+        chat_type = (request.data.get('chat_type') or Message.CHAT_DIRECT).strip().lower()
+        if chat_type not in (Message.CHAT_DIRECT, Message.CHAT_TEAM):
+            chat_type = Message.CHAT_DIRECT
+
+        if chat_type == Message.CHAT_TEAM:
+            if not _can_message_team(request.user, receiver):
+                return Response(
+                    {'error': 'You are not allowed to message this team.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        elif not _can_message_user(request.user, receiver):
+            return Response(
+                {'error': 'You are not allowed to message this user.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        data = request.data.copy()
+        data['sender'] = self._get_name()
+        data['chat_type'] = chat_type
+        if chat_type == Message.CHAT_TEAM:
+            data['is_read'] = False
+            data['read_by'] = []
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def update(self, request, *args, **kwargs):
+        return self.partial_update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        message = self.get_object()
+
+        if request.data.get('mark_read'):
+            if message.chat_type == Message.CHAT_TEAM:
+                _mark_team_messages_read(self.request.user, message.receiver)
+            serializer = self.get_serializer(message, context={'request': request})
+            return Response(serializer.data)
+
+        if 'content' in request.data:
+            if not _is_message_sender(request.user, message):
+                return Response(
+                    {'error': 'You can only edit your own messages.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            content = (request.data.get('content') or '').strip()
+            if not content:
+                return Response(
+                    {'error': 'Message cannot be empty.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            message.content = content
+            message.save(update_fields=['content'])
+            serializer = self.get_serializer(message, context={'request': request})
+            return Response(serializer.data)
+
+        return Response({'error': 'Nothing to update.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    def destroy(self, request, *args, **kwargs):
+        message = self.get_object()
+        if not _is_message_sender(request.user, message):
+            return Response(
+                {'error': 'You can only delete your own messages.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        message.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def perform_create(self, serializer):
-        user = self.request.user
-        name = user.first_name or user.username
-        serializer.save(sender=name)
+        serializer.save()
 
 
 class NotificationViewSet(viewsets.ModelViewSet):
@@ -338,6 +1221,12 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 try:
                     team = Team.objects.get(id=team_id)
                     user_name = request.user.first_name or request.user.username
+                    conflicts = check_member_conflicts([user_name])
+                    if conflicts:
+                        return Response(
+                            {'error': f'{user_name} is already in another team.'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
                     if user_name not in team.members:
                         team.members.append(user_name)
                         team.save()
@@ -352,3 +1241,28 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 return Response({'message': 'Invitation canceled.'})
         
         return Response({'error': 'Invalid action or type.'}, status=status.HTTP_400_BAD_REQUEST)
+
+class MilestoneViewSet(viewsets.ModelViewSet):
+    queryset = Milestone.objects.all()
+    serializer_class = MilestoneSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def create(self, request, *args, **kwargs):
+        if not is_admin(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if not is_admin(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if not is_admin(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if not is_admin(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)

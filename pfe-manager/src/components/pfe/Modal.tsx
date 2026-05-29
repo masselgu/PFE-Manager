@@ -79,13 +79,15 @@ export function Modal({
 
 /**
  * Styled confirmation dialog — replaces window.confirm().
- * Shows a red warning icon, item name, Cancel + Delete buttons.
+ * Shows a warning icon, item name, Cancel + action buttons.
+ * confirmStyle: 'danger' (red, default) | 'primary' (green)
  */
 export function ConfirmDialog({
   open,
   title = "Confirm Delete",
   message,
   confirmLabel = "Delete",
+  confirmStyle = "danger",
   onConfirm,
   onCancel,
 }: {
@@ -93,6 +95,7 @@ export function ConfirmDialog({
   title?: string;
   message: string;
   confirmLabel?: string;
+  confirmStyle?: "danger" | "primary";
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -104,14 +107,22 @@ export function ConfirmDialog({
 
   if (!open) return null;
 
+  const isDanger = confirmStyle === "danger";
+  const btnCls = isDanger
+    ? "flex-1 rounded-lg bg-destructive py-2.5 text-sm font-semibold text-white transition hover:bg-destructive/80 active:scale-95"
+    : "flex-1 rounded-lg bg-success py-2.5 text-sm font-semibold text-white transition hover:bg-success/80 active:scale-95";
+  const iconBgCls = isDanger ? "bg-destructive/15" : "bg-success/15";
+  const iconCls = isDanger ? "text-destructive" : "text-success";
+  const borderCls = isDanger ? "border-destructive/30" : "border-success/30";
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="alertdialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onCancel} aria-hidden="true" />
-      <div className="relative z-10 w-full max-w-sm rounded-2xl border border-destructive/30 bg-dashboard-card p-6 shadow-elegant animate-fade-in">
+      <div className={`relative z-10 w-full max-w-sm rounded-2xl border ${borderCls} bg-dashboard-card p-6 shadow-elegant animate-fade-in`}>
         {/* Icon + title */}
         <div className="mb-4 flex items-center gap-3">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-destructive/15">
-            <AlertTriangle className="h-6 w-6 text-destructive" />
+          <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${iconBgCls}`}>
+            <AlertTriangle className={`h-6 w-6 ${iconCls}`} />
           </div>
           <h2 className="font-body text-lg font-bold text-dashboard-foreground">{title}</h2>
         </div>
@@ -129,7 +140,7 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onConfirm}
-            className="flex-1 rounded-lg bg-destructive py-2.5 text-sm font-semibold text-white transition hover:bg-destructive/80 active:scale-95"
+            className={btnCls}
           >
             {confirmLabel}
           </button>

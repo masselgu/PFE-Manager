@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
-import { fetchFromApi } from "@/api";
-import { Calendar, CheckCircle2, Clock, MapPin, Shield, Star, Users, Trash2, Pencil } from "lucide-react";
+import { fetchFromApi, asApiList } from "@/api";
+import { isAdminRole, isTeacherRole } from "@/lib/roles";
+import { Calendar, CheckCircle2, Clock, MapPin, Shield, Users, Trash2, Pencil, Undo2 } from "lucide-react";
 import type React from "react";
 import { toast } from "sonner";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
@@ -15,31 +16,85 @@ const statusConfig: Record<DefStatus, { bg: string; text: string }> = {
 };
 
 type Defense = { id?: number; team: string; topic: string; room: string; date: string; time: string; jury: string[]; status: DefStatus; grade: number | null; filiere: string; };
-const allTeams = ["EmbedTech","DataMinds","wlad lkhayriya","MathFlow","NetCore","Team Alpha","MathFlow"];
 const rooms    = ["Salle A01","Salle A02","Salle A03","Salle B12","Salle C01","Salle D05"];
-const filieres=["Génie Informatique","Intelligence Artificielle","Réseaux & Systèmes","Mathématiques & Modélisation","Statistiques & Data","Systèmes Embarqués"];
+const normStr = (s: string) => (s || "").normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
 export default function DefensesPage() {
   const { profile } = useUser();
-  const isAdmin = profile?.role === "Admin" || profile?.role === "Administrator";
+  const isAdmin = isAdminRole(profile?.role);
+  const isTeacher = isTeacherRole(profile?.role);
+
   const [defenses, setDefenses] = useState<Defense[]>([]);
   const [filterFiliere, setFilterFiliere] = useState("All");
+  const [filterTeam, setFilterTeam] = useState("All");
   const [schedOpen, setSchedOpen] = useState(false);
   const [preTeam, setPreTeam]   = useState("");
+  const [modalFiliere, setModalFiliere] = useState("All");
+  const [completingId, setCompletingId] = useState<number | null>(null);
+  const [filieres, setFilieres] = useState<string[]>([]);
+  const [allTeams, setAllTeams] = useState<string[]>([]);
+  const [teamsList, setTeamsList] = useState<any[]>([]);
+  const [teacherOwnTeams, setTeacherOwnTeams] = useState<any[]>([]);
+
   // Form fields
-  const [sTeam, setSTeam]       = useState(allTeams[0]);
+  const [sTeam, setSTeam]       = useState("");
   const [sRoom, setSRoom]       = useState(rooms[0]);
   const [sDate, setSDate]       = useState("");
   const [sTime, setSTime]       = useState("");
   const [sJury, setSJury]       = useState("");
 
   useEffect(() => {
-    fetchFromApi("/defenses/").then(setDefenses).catch(err => toast.error("Failed to fetch defenses"));
-  }, []);
+    fetchFromApi("/defenses/")
+      .then((d) => setDefenses(asApiList<Defense>(d)))
+      .catch(() => toast.error("Failed to fetch defenses"));
+    fetchFromApi("/filieres/").then((d: any[]) => {
+      setFilieres(Array.isArray(d) ? d.map((f: any) => f.name).filter(Boolean) : []);
+    }).catch(() => {});
+    fetchFromApi("/teams/").then((d) => {
+      const arr = asApiList<any>(d);
+      setTeamsList(arr);
+      const names = arr.map((t: any) => t.name).filter(Boolean);
+      setAllTeams(names);
+      if (names.length > 0) setSTeam(names[0]);
+    }).catch(() => {});
+
+    if (isTeacher) {
+      fetchFromApi("/auth/encadrant-students/")
+        .then((data: any) => {
+          const list = data.teams ?? data;
+          setTeacherOwnTeams(Array.isArray(list) ? list : []);
+        })
+        .catch(() => {});
+    }
+  }, [isTeacher]);
+
+  const myTeam = teamsList.find(
+    t => Array.isArray(t.members) && t.members.includes(profile?.name || "")
+  );
+
+  const teacherFilieres = [...new Set(teacherOwnTeams.map((t: any) => t.filiere).filter(Boolean))];
+  const teacherHasMultiFilieres = teacherFilieres.length > 1;
+
+  const teamsForFilter =
+    isAdmin
+      ? (filterFiliere === "All" ? teamsList : teamsList.filter(t => normStr(t.filiere) === normStr(filterFiliere)))
+      : isTeacher
+        ? (filterFiliere === "All" ? teacherOwnTeams : teacherOwnTeams.filter((t: any) => normStr(t.filiere) === normStr(filterFiliere)))
+        : [];
 
   function openSchedule(team = "") {
     setPreTeam(team);
     setSTeam(team || allTeams[0]);
+    if (team) {
+      const teamObj = teamsList.find(t => t.name === team);
+      if (teamObj && teamObj.filiere) {
+        setModalFiliere(teamObj.filiere);
+      } else {
+        setModalFiliere("All");
+      }
+    } else {
+      setModalFiliere("All");
+    }
     setSRoom(rooms[0]); setSDate(""); setSTime(""); setSJury("");
     setSchedOpen(true);
   }
@@ -50,19 +105,60 @@ export default function DefensesPage() {
     const dateLabel = sDate ? new Date(sDate).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "TBD";
     
     const existing = defenses.find(d => d.team === sTeam);
-    if (!existing || !existing.id) {
-      toast.error("Defense record not found in DB to update.");
-      return;
+    const teamObj = teamsList.find(t => t.name === sTeam);
+
+    if (existing && existing.id) {
+      try {
+        const updated = await fetchFromApi(`/defenses/${existing.id}/`, {
+          method: "PUT",
+          body: JSON.stringify({ ...existing, room: sRoom, date: dateLabel, time: sTime, jury: juryList, status: "Scheduled" })
+        });
+        setDefenses((prev) => prev.map((d) => d.id === updated.id ? updated : d));
+        toast.success(`Defense for "${sTeam}" scheduled`);
+        setSchedOpen(false);
+      } catch(err) { toast.error("Failed to schedule defense"); }
+    } else {
+      try {
+        const created = await fetchFromApi("/defenses/", {
+          method: "POST",
+          body: JSON.stringify({
+            team: sTeam,
+            topic: teamObj?.topic || "PFE Project",
+            room: sRoom,
+            date: dateLabel,
+            time: sTime,
+            jury: juryList,
+            status: "Scheduled",
+            filiere: teamObj?.filiere || "",
+            grade: null
+          })
+        });
+        setDefenses((prev) => [...prev, created]);
+        toast.success(`Defense for "${sTeam}" scheduled`);
+        setSchedOpen(false);
+      } catch(err) { toast.error("Failed to schedule defense"); }
     }
+  }
+
+  async function updateDefenseStatus(d: Defense, status: DefStatus) {
+    if (!d.id || completingId === d.id) return;
+    setCompletingId(d.id);
     try {
-      const updated = await fetchFromApi(`/defenses/${existing.id}/`, {
+      const updated = await fetchFromApi(`/defenses/${d.id}/`, {
         method: "PUT",
-        body: JSON.stringify({ ...existing, room: sRoom, date: dateLabel, time: sTime, jury: juryList, status: "Scheduled" })
+        body: JSON.stringify({ ...d, status, grade: null }),
       });
-      setDefenses((prev) => prev.map((d) => d.id === updated.id ? updated : d));
-      toast.success(`Defense for "${sTeam}" scheduled`);
-      setSchedOpen(false);
-    } catch(err) { toast.error("Failed to schedule defense"); }
+      setDefenses((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      if (status === "Done") {
+        toast.success(`Defense for "${d.team}" marked as done`);
+      } else {
+        toast.success(`Defense for "${d.team}" marked as scheduled again`);
+      }
+    } catch {
+      toast.error(status === "Done" ? "Failed to mark defense as done" : "Failed to undo");
+    } finally {
+      setCompletingId(null);
+    }
   }
 
   async function handleDelete(team: string) {
@@ -76,31 +172,92 @@ export default function DefensesPage() {
     }
   }
 
-  const defensesByFiliere = filterFiliere === "All" ? defenses : defenses.filter(d => d.filiere === filterFiliere);
+  // ── Visible Defenses (role-aware) ──
+  const visibleDefenses = (() => {
+    let result: Defense[] = [];
+
+    // Student: only their own team's defense
+    if (!isAdmin && !isTeacher) {
+      result = myTeam ? defenses.filter(d => normStr(d.team) === normStr(myTeam.name)) : [];
+    }
+    // Teacher: ONLY defenses belonging to supervised teams — never all
+    else if (isTeacher && !isAdmin) {
+      const myTeamNames = teacherOwnTeams.map((t: any) => normStr(t.name));
+      result = defenses.filter(d => myTeamNames.includes(normStr(d.team)));
+      if (teacherHasMultiFilieres && filterFiliere !== "All")
+        result = result.filter(d => normStr(d.filiere) === normStr(filterFiliere));
+      if (filterTeam !== "All")
+        result = result.filter(d => normStr(d.team) === normStr(filterTeam));
+    }
+    // Admin: all defenses with filière + team cascade
+    else {
+      result = defenses;
+      if (filterFiliere !== "All") result = result.filter(d => normStr(d.filiere) === normStr(filterFiliere));
+      if (filterTeam !== "All") result = result.filter(d => normStr(d.team) === normStr(filterTeam));
+    }
+
+    return result;
+  })();
 
   const statItems = [
-    { label: "Total",         value: defensesByFiliere.length },
-    { label: "Scheduled",     value: defensesByFiliere.filter((d) => d.status === "Scheduled").length },
-    { label: "Not Scheduled", value: defensesByFiliere.filter((d) => d.status === "Not Scheduled").length },
-    { label: "Done",          value: defensesByFiliere.filter((d) => d.status === "Done").length },
+    { label: "Total",         value: visibleDefenses.length },
+    { label: "Scheduled",     value: visibleDefenses.filter((d) => d.status === "Scheduled").length },
+    { label: "Not Scheduled", value: visibleDefenses.filter((d) => d.status === "Not Scheduled").length },
+    { label: "Done",          value: visibleDefenses.filter((d) => d.status === "Done").length },
   ];
 
   return (
     <DashboardLayout activePage="defenses">
-      <PageTitle title="Defenses" subtitle="Schedule jury, rooms and grading for PFE defenses" actionLabel="Schedule Defense" onAction={() => openSchedule()} />
+      <PageTitle 
+        title="Defenses" 
+        subtitle="Schedule jury, rooms and grading for PFE defenses" 
+        actionLabel={isAdmin ? "Schedule Defense" : undefined} 
+        onAction={isAdmin ? () => openSchedule() : undefined} 
+      />
 
-      <div className="mb-6 flex flex-wrap items-center gap-3">
-        <label htmlFor="filiere-filter" className="text-sm font-semibold text-dashboard-foreground">Filière:</label>
-        <select 
-          id="filiere-filter"
-          className="rounded-lg border border-border/60 bg-dashboard-card px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none transition hover:border-border focus:border-chart-3 focus:ring-1 focus:ring-chart-3/50"
-          value={filterFiliere}
-          onChange={(e) => setFilterFiliere(e.target.value)}
-        >
-          <option value="All">All Filières</option>
-          {filieres.map(f => <option key={f} value={f}>{f}</option>)}
-        </select>
-      </div>
+      {/* ── Role-aware filters ── */}
+      {(isAdmin || isTeacher) && (
+        <div className="mb-6 flex flex-wrap items-center gap-4">
+          
+          {/* Filière filter — Admin always, Teacher only if multi-filière */}
+          {(isAdmin || teacherHasMultiFilieres) && (
+            <div className="flex items-center gap-2">
+              <label htmlFor="filiere-filter" className="text-sm font-semibold text-dashboard-foreground">Filière:</label>
+              <select
+                id="filiere-filter"
+                className="rounded-lg border border-border/60 bg-dashboard-card px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none transition hover:border-border focus:border-chart-3 focus:ring-1 focus:ring-chart-3/50"
+                value={filterFiliere}
+                onChange={(e) => {
+                  setFilterFiliere(e.target.value);
+                  setFilterTeam("All");
+                }}
+              >
+                <option value="All">Toutes les filières</option>
+                {(isAdmin ? filieres : teacherFilieres).map(f => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Team filter — Admin & Teacher */}
+          <div className="flex items-center gap-2">
+            <label htmlFor="team-filter" className="text-sm font-semibold text-dashboard-foreground">Équipe:</label>
+            <select
+              id="team-filter"
+              className="rounded-lg border border-border/60 bg-dashboard-card px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none transition hover:border-border focus:border-chart-3 focus:ring-1 focus:ring-chart-3/50"
+              value={filterTeam}
+              onChange={(e) => setFilterTeam(e.target.value)}
+            >
+              <option value="All">Toutes les équipes</option>
+              {teamsForFilter.map((t: any) => (
+                <option key={t.id ?? t.name} value={t.name}>{t.name}</option>
+              ))}
+            </select>
+          </div>
+
+        </div>
+      )}
 
       {/* Stats */}
       <section className="mb-7 grid gap-3 grid-cols-2 lg:grid-cols-4" aria-label="Defense stats">
@@ -119,10 +276,10 @@ export default function DefensesPage() {
 
       {/* Defense cards */}
       <section className="space-y-3" aria-label="Defense sessions">
-        {defensesByFiliere.map((d) => {
-          const cfg = statusConfig[d.status];
+        {visibleDefenses.map((d) => {
+          const cfg = statusConfig[d.status] ?? statusConfig["Not Scheduled"];
           return (
-            <article key={d.team} className="rounded-xl border border-border/60 bg-dashboard-card p-5 shadow-sm transition hover:shadow-elegant">
+            <article key={d.id ?? d.team} className="rounded-xl border border-border/60 bg-dashboard-card p-5 shadow-sm transition hover:shadow-elegant">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                 <div className="flex items-start gap-4">
                   <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-surface">
@@ -142,22 +299,42 @@ export default function DefensesPage() {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
-                  {d.grade !== null ? (
-                    <div className="flex items-center gap-1.5 rounded-xl bg-success/15 px-4 py-2">
-                      <Star className="h-4 w-4 text-success" />
-                      <span className="text-lg font-bold text-success">{d.grade}</span>
-                      <span className="text-xs text-success/70">/20</span>
-                    </div>
-                  ) : d.status === "Not Scheduled" ? (
+                  {d.status === "Done" ? (
+                    isAdmin ? (
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-success/15 px-3 py-1.5 text-xs font-semibold text-success">
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Done
+                        </span>
+                        <button
+                          type="button"
+                          disabled={completingId === d.id}
+                          onClick={() => updateDefenseStatus(d, "Scheduled")}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-muted-foreground transition hover:text-foreground hover:bg-surface/80 disabled:opacity-50"
+                          title="Mark as scheduled again"
+                        >
+                          <Undo2 className="h-3.5 w-3.5" /> {completingId === d.id ? "Saving…" : "Undo"}
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-success/15 px-3 py-1.5 text-xs font-semibold text-success">
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Done
+                      </span>
+                    )
+                  ) : d.status === "Not Scheduled" && isAdmin ? (
                     <button type="button" onClick={() => openSchedule(d.team)}
                       className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-4 py-2 text-sm text-muted-foreground transition hover:text-foreground">
                       <Clock className="h-4 w-4" /> Schedule
                     </button>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 text-sm text-chart-3">
-                      <CheckCircle2 className="h-4 w-4" /> Confirmed
-                    </span>
-                  )}
+                  ) : isAdmin ? (
+                    <button
+                      type="button"
+                      disabled={completingId === d.id}
+                      onClick={() => updateDefenseStatus(d, "Done")}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-success px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-success/90 transition disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" /> {completingId === d.id ? "Saving…" : "Done"}
+                    </button>
+                  ) : null}
                   {isAdmin && (
                     <div className="flex items-center gap-1 border-l border-border/60 pl-2 ml-1">
                       <button type="button" onClick={() => openSchedule(d.team)} className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-surface hover:text-chart-3 transition" title="Edit">
@@ -178,9 +355,29 @@ export default function DefensesPage() {
       {/* Schedule Modal */}
       <Modal open={schedOpen} onClose={() => setSchedOpen(false)} title="Schedule Defense">
         <form onSubmit={handleSchedule}>
+          <Field label="Filière" id="def-modal-filiere">
+            <select id="def-modal-filiere" className={inputCls} value={modalFiliere} onChange={(e) => {
+              const selectedF = e.target.value;
+              setModalFiliere(selectedF);
+              const filtered = selectedF === "All" 
+                ? teamsList 
+                : teamsList.filter(t => normStr(t.filiere) === normStr(selectedF));
+              if (filtered.length > 0) {
+                setSTeam(filtered[0].name);
+              } else {
+                setSTeam("");
+              }
+            }}>
+              <option value="All">All Filières</option>
+              {filieres.map((f) => <option key={f} value={f}>{f}</option>)}
+            </select>
+          </Field>
           <Field label="Team" id="def-team">
             <select id="def-team" className={inputCls} value={sTeam} onChange={(e) => setSTeam(e.target.value)}>
-              {allTeams.map((t) => <option key={t} value={t}>{t}</option>)}
+              {(modalFiliere === "All" 
+                ? teamsList 
+                : teamsList.filter(t => normStr(t.filiere) === normStr(modalFiliere))
+              ).map((t) => <option key={t.id ?? t.name} value={t.name}>{t.name}</option>)}
             </select>
           </Field>
           <Field label="Room" id="def-room">

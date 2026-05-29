@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Filiere, Team, Topic, Submission, Defense, Department, Announcement, AcademicYear, Message, UserProfile, Notification
+from .models import Filiere, Team, Topic, Submission, Defense, Department, Announcement, AcademicYear, Message, UserProfile, Notification, Milestone
 
 class FiliereSerializer(serializers.ModelSerializer):
     class Meta:
@@ -17,9 +17,19 @@ class TopicSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 class SubmissionSerializer(serializers.ModelSerializer):
+    fileUrl = serializers.SerializerMethodField()
+
     class Meta:
         model = Submission
         fields = '__all__'
+
+    def get_fileUrl(self, obj):
+        if obj.file:
+            request = self.context.get('request')
+            if request:
+                return request.build_absolute_uri(obj.file.url)
+            return f'http://127.0.0.1:8000{obj.file.url}'
+        return None
 
 class DefenseSerializer(serializers.ModelSerializer):
     class Meta:
@@ -41,10 +51,26 @@ class AcademicYearSerializer(serializers.ModelSerializer):
         model = AcademicYear
         fields = '__all__'
 
+    def validate_step(self, value):
+        if value < 1 or value > 5:
+            raise serializers.ValidationError('Step must be between 1 and 5.')
+        return value
+
 class MessageSerializer(serializers.ModelSerializer):
+    is_read = serializers.SerializerMethodField()
+
     class Meta:
         model = Message
-        fields = '__all__'
+        fields = ['id', 'chat_type', 'sender', 'receiver', 'content', 'timestamp', 'is_read']
+
+    def get_is_read(self, obj):
+        request = self.context.get('request')
+        if not request or not getattr(request, 'user', None) or not request.user.is_authenticated:
+            return obj.is_read
+        name = (request.user.first_name or request.user.username or '').strip()
+        if obj.chat_type == Message.CHAT_TEAM:
+            return name in (obj.read_by or [])
+        return obj.is_read
 
 class UserProfileSerializer(serializers.ModelSerializer):
     class Meta:
@@ -54,4 +80,9 @@ class UserProfileSerializer(serializers.ModelSerializer):
 class NotificationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Notification
+        fields = '__all__'
+
+class MilestoneSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Milestone
         fields = '__all__'

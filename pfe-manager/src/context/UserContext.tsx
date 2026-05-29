@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, type ReactNode } from "react";
+import { fetchFromApi } from "@/api";
 
 export const AVATAR_COLORS = [
   "bg-chart-3", "bg-chart-4", "bg-success", "bg-warning", "bg-chart-1", "bg-chart-2",
@@ -9,6 +10,9 @@ type UserProfile = {
   email: string;
   phone: string;
   dept: string;
+  filiere?: string;
+  filieres?: string[];
+  anneeUniversitaire?: string;
   role: string;
   bio: string;
   avatarColor: string;
@@ -67,7 +71,6 @@ export function UserProvider({ children }: { children: ReactNode }) {
     setProfileState((prev) => {
       if (!prev) return null;
       const next = { ...prev, ...partial };
-      // Recompute initials whenever name changes
       if (partial.name !== undefined) {
         next.initials = partial.name
           .split(" ")
@@ -80,6 +83,33 @@ export function UserProvider({ children }: { children: ReactNode }) {
       return next;
     });
   };
+
+  useEffect(() => {
+    if (!token || !profile) return;
+    fetchFromApi("/auth/me/")
+      .then((me: any) => {
+        if (!me?.name) return;
+        const nameParts = (me.name || "").split(" ");
+        const initials = nameParts.map((p: string) => p[0]).join("").slice(0, 2).toUpperCase();
+        updateProfile({
+          name: me.name,
+          email: me.email || profile.email,
+          phone: me.phone || profile.phone,
+          dept: me.dept || profile.dept,
+          filiere: me.filiere || profile.filiere,
+          filieres: Array.isArray(me.filieres) ? me.filieres : profile.filieres,
+          anneeUniversitaire: me.anneeUniversitaire || profile.anneeUniversitaire,
+          role: me.role || profile.role,
+          bio: me.bio ?? profile.bio,
+          avatarColor: me.avatarColor || profile.avatarColor,
+          avatarImg: me.avatarImg ?? profile.avatarImg,
+          code_apogee: me.code_apogee || profile.code_apogee,
+          responsibilities: me.responsibilities || profile.responsibilities,
+          initials,
+        });
+      })
+      .catch(() => {});
+  }, [token]);
 
   const login = (newToken: string, userProfile: UserProfile) => {
     setToken(newToken);

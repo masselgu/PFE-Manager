@@ -2,19 +2,202 @@ from rest_framework import status, views, permissions
 from rest_framework.response import Response
 from django.contrib.auth.models import User
 from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.tokens import default_token_generator
+from django.core.exceptions import ValidationError
+from django.core.mail import send_mail
+from django.conf import settings
+from django.utils.encoding import force_bytes, force_str
+from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from rest_framework.authtoken.models import Token
-from .models import UserProfile, WhitelistedUser
+import re
+import unicodedata
+from .models import UserProfile, WhitelistedUser, Department, Filiere, Team
 
 ADMIN_EMAIL = 'asselguiamin94@gmail.com'
 
 
+def _require_admin_user(user) -> bool:
+    if not user or not getattr(user, 'is_authenticated', False):
+        return False
+    if (user.email or '').lower() == ADMIN_EMAIL:
+        return True
+    profile = getattr(user, 'profile', None)
+    role = (profile.role if profile else '') or ''
+    return user.is_staff or role in ('Admin', 'Administrator')
+
+
+def _normalize_teacher_responsibilities(role: str, responsibilities) -> list:
+    """Every teacher is an encadrant; only Chef_* are stored as extras."""
+    resp = list(responsibilities or [])
+    if role in ('Teacher', 'Encadrant'):
+        resp = [r for r in resp if r != 'Encadrant']
+    return resp
+
+
+def _norm_filiere(name: str) -> str:
+    if not name:
+        return ""
+    import unicodedata
+    return unicodedata.normalize('NFD', name).encode('ascii', 'ignore').decode('utf-8').lower().strip()
+
+
+def _filieres_overlap(a_list, b_list) -> bool:
+    if not a_list or not b_list:
+        return False
+    for a in a_list:
+        for b in b_list:
+            if _norm_filiere(a) == _norm_filiere(b):
+                return True
+    return False
+
+
+def _viewer_is_student(user) -> bool:
+    if not user or not getattr(user, 'is_authenticated', False):
+        return False
+    if user.is_staff or (user.email or '').lower() == ADMIN_EMAIL:
+        return False
+    profile = getattr(user, 'profile', None)
+    role = profile.role if profile else 'Student'
+    return role == 'Student'
+
+
+def _dedupe_filieres(filieres: list) -> list:
+    seen = set()
+    out = []
+    for f in filieres or []:
+        if not f:
+            continue
+        key = _norm_filiere(f)
+        if key and key not in seen:
+            seen.add(key)
+            out.append(f.strip())
+    return out
+
+
+def _team_filieres_for_user(user) -> list:
+    """Filières from teams where this user is listed as a member (by display name)."""
+    name = (user.first_name or user.username or "").strip()
+    if not name:
+        return []
+    name_norm = _norm_filiere(name)
+    filieres = []
+    for team in Team.objects.all().only("filiere", "members"):
+        members = team.members or []
+        if not isinstance(members, list):
+            continue
+        if any(isinstance(m, str) and _norm_filiere(m) == name_norm for m in members):
+            if team.filiere:
+                filieres.append(team.filiere)
+    return _dedupe_filieres(filieres)
+
+
+def _student_viewer_filieres(user) -> list:
+    """Whitelist filière(s) plus any filière from teams the student belongs to."""
+    filieres = []
+    entry = get_whitelist_entry(user)
+    if entry:
+        filieres.extend(entry.get_filieres())
+    filieres.extend(_team_filieres_for_user(user))
+    return _dedupe_filieres(filieres)
+
+
+def _whitelist_visible_to_student_viewer(viewer, entry) -> bool:
+    """Students may list only active classmates in the same filière."""
+    if entry.role != 'Student' or not entry.is_active:
+        return False
+    return _filieres_overlap(_student_viewer_filieres(viewer), entry.get_filieres())
+
+
+def get_whitelist_entry(user):
+    """Find whitelist entry by email first, then by code_apogee (NumApogee username)."""
+    if user.email:
+        try:
+            return WhitelistedUser.objects.get(email__iexact=user.email, is_active=True)
+        except WhitelistedUser.DoesNotExist:
+            pass
+    # Student login: username == NumApogee == code_apogee
+    try:
+        return WhitelistedUser.objects.get(code_apogee=user.username, is_active=True)
+    except WhitelistedUser.DoesNotExist:
+        pass
+    return None
+
+
+def _whitelist_entry_for_account(user, whitelist_by_email, whitelist_by_apogee):
+    """Resolve whitelist row for a Django user (email first, then Apogée username)."""
+    if user.email:
+        entry = whitelist_by_email.get(user.email.lower())
+        if entry:
+            return entry
+    return whitelist_by_apogee.get(user.username)
+
+
+# ── Filière → Department mapping ───────────────────────────────────────────
+# Rule: Génie Informatique + IDS → shared dept "Informatique"
+#       All other filières → their own dept (same name as filière)
+
+def get_department_for_filiere(filiere_name: str) -> str:
+    """Return the correct department name for a given filière.
+    'Génie Informatique' and 'IDS' share department 'Informatique'.
+    Every other filière gets a department named after itself."""
+    norm = filiere_name.strip().lower()
+    if 'informatique' in norm or norm == 'ids':
+        return 'Informatique'
+    return filiere_name.strip()
+
+
+def ensure_filiere_and_department(filiere_name: str):
+    """Auto-create Department + Filière DB records if they don't exist.
+    Returns the Filière instance."""
+    if not filiere_name:
+        return None
+    dept_name = get_department_for_filiere(filiere_name)
+
+    # Auto-create Department (head defaults to empty string — editable later)
+    dept, _ = Department.objects.get_or_create(
+        name=dept_name,
+        defaults={'head': '', 'filieres': 0, 'teams': 0, 'teachers': 0}
+    )
+
+    # Generate a simple code from the filière name (first letters of each word)
+    words = filiere_name.split()
+    auto_code = ''.join(w[0].upper() for w in words if w)[:10]
+
+    filiere_obj, created = Filiere.objects.get_or_create(
+        name=filiere_name,
+        defaults={
+            'code': auto_code,
+            'department': dept_name,
+            'teachers': 0, 'teams': 0, 'topics': 0, 'topicsApproved': 0,
+        }
+    )
+    # If already exists but linked to wrong dept, update it
+    if not created and filiere_obj.department != dept_name:
+        filiere_obj.department = dept_name
+        filiere_obj.save()
+    return filiere_obj
+
+
 def sync_profile_from_whitelist(user, entry):
-    """Sync a user's profile with their whitelist entry (role, responsibilities, etc.)."""
+    """Sync a user's profile with their whitelist entry (role, responsibilities, etc.).
+    Also auto-creates the Department and Filière DB records for the student's filière."""
     profile, _ = UserProfile.objects.get_or_create(user=user)
     profile.role = entry.role
-    profile.responsibilities = entry.responsibilities or []
+    profile.responsibilities = _normalize_teacher_responsibilities(
+        entry.role, entry.responsibilities or []
+    )
     profile.code_apogee = entry.code_apogee or ''
-    profile.department = entry.department or ''
+
+    # Auto-create Department + Filière for this student's filière
+    filiere_name = entry.filiere or ''
+    if filiere_name:
+        dept_name = get_department_for_filiere(filiere_name)
+        profile.department = dept_name
+        ensure_filiere_and_department(filiere_name)
+    else:
+        profile.department = entry.department or ''
+
     profile.save()
     # Also sync Django user fields
     if not user.first_name:
@@ -25,44 +208,77 @@ def sync_profile_from_whitelist(user, entry):
 class RegisterView(views.APIView):
     """
     Registration is restricted to whitelisted users only.
-    The email must exist in the WhitelistedUser table.
+    Students register with NumApogée (code_apogee); teachers with email.
     The system automatically assigns the role and permissions from the whitelist.
     """
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         data = request.data
-        username = data.get('username')
-        email = data.get('email', '').lower().strip()
         password = data.get('password')
-        name = data.get('name', username)
+        name = (data.get('name') or '').strip()
+        email = (data.get('email') or '').lower().strip()
+        code_apogee = str(data.get('code_apogee') or '').strip()
+        username = (data.get('username') or '').strip()
 
-        if not username or not password or not email:
-            return Response(
-                {'error': 'Please provide username, email, and password'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        if not password:
+            return Response({'error': 'Password is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if User.objects.filter(username=username).exists():
-            return Response({'error': 'Username already exists'}, status=status.HTTP_400_BAD_REQUEST)
-
-        # ---- WHITELIST CHECK ----
-        is_master_admin = (email == ADMIN_EMAIL)
+        is_master_admin = email == ADMIN_EMAIL
         whitelist_entry = None
 
-        if not is_master_admin:
+        if code_apogee:
             try:
-                whitelist_entry = WhitelistedUser.objects.get(email=email, is_active=True)
+                whitelist_entry = WhitelistedUser.objects.get(
+                    code_apogee=code_apogee, is_active=True, role='Student'
+                )
             except WhitelistedUser.DoesNotExist:
                 return Response(
-                    {'error': 'Your email is not registered in this system. Please contact the administrator.'},
-                    status=status.HTTP_403_FORBIDDEN
+                    {'error': 'Your NumApogée is not registered in this system. Please contact the administrator.'},
+                    status=status.HTTP_403_FORBIDDEN,
                 )
+            username = code_apogee
+            if not email and whitelist_entry.email:
+                email = whitelist_entry.email.lower()
+            if not name:
+                name = whitelist_entry.full_name
+        elif email:
+            if not is_master_admin:
+                try:
+                    whitelist_entry = WhitelistedUser.objects.get(email__iexact=email, is_active=True)
+                except WhitelistedUser.DoesNotExist:
+                    return Response(
+                        {'error': 'Your email is not registered in this system. Please contact the administrator.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+            username = email
+            if not name and whitelist_entry:
+                name = whitelist_entry.full_name
+        else:
+            return Response(
+                {'error': 'Please provide your email (teachers) or NumApogée (students).'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-        # Create the Django auth user
-        user = User.objects.create_user(username=username, email=email, password=password)
-        user.first_name = name if is_master_admin else whitelist_entry.full_name
-        user.is_active = True  # Whitelist = already approved
+        if not username:
+            return Response({'error': 'Could not determine username.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if User.objects.filter(username=username).exists():
+            return Response({'error': 'An account already exists. Please sign in instead.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        temp_user = User(username=username, email=email or '', first_name=name or username)
+        policy_errors = _validate_password_policy(password, temp_user)
+        if policy_errors:
+            return Response({'error': ' '.join(policy_errors)}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            validate_password(password, temp_user)
+        except ValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
+        user = User.objects.create_user(username=username, email=email or '', password=password)
+        user.first_name = name if is_master_admin else (whitelist_entry.full_name if whitelist_entry else name)
+        user.is_active = True
         user.is_staff = is_master_admin
         user.save()
 
@@ -70,21 +286,25 @@ class RegisterView(views.APIView):
             UserProfile.objects.create(user=user, role='Admin')
             return Response(
                 {'message': 'Admin account created and automatically verified!'},
-                status=status.HTTP_201_CREATED
+                status=status.HTTP_201_CREATED,
             )
 
-        # Sync profile from whitelist
         sync_profile_from_whitelist(user, whitelist_entry)
         return Response(
-            {'message': f'Account created successfully! Welcome, {whitelist_entry.full_name}. Your role is: {whitelist_entry.role}.'},
-            status=status.HTTP_201_CREATED
+            {
+                'message': (
+                    f'Account created successfully! Welcome, {whitelist_entry.full_name}. '
+                    f'Your role is: {whitelist_entry.role}.'
+                ),
+            },
+            status=status.HTTP_201_CREATED,
         )
 
 
 class LoginView(views.APIView):
     """
     Login checks the whitelist to auto-sync permissions on every login.
-    If the user's email is no longer in the whitelist or is deactivated, access is revoked.
+    Students login with NumApogee as username; teachers login with email as username.
     """
     permission_classes = [permissions.AllowAny]
 
@@ -108,11 +328,12 @@ class LoginView(views.APIView):
         is_master_admin = (user.email.lower() == ADMIN_EMAIL)
 
         # ---- SYNC FROM WHITELIST on every login ----
+        entry = None
         if not is_master_admin:
-            try:
-                entry = WhitelistedUser.objects.get(email=user.email.lower(), is_active=True)
+            entry = get_whitelist_entry(user)
+            if entry:
                 sync_profile_from_whitelist(user, entry)
-            except WhitelistedUser.DoesNotExist:
+            else:
                 # Revoke access if removed from whitelist
                 user.is_active = False
                 user.save()
@@ -135,6 +356,11 @@ class LoginView(views.APIView):
         role = profile.role if profile else 'Student'
         responsibilities = profile.responsibilities if profile else []
         name = user.first_name or user.username
+        if _viewer_is_student(user):
+            filieres = _student_viewer_filieres(user)
+        else:
+            filieres = entry.get_filieres() if entry else []
+        filiere = filieres[0] if filieres else ''
 
         return Response({
             'token': token.key,
@@ -150,56 +376,97 @@ class LoginView(views.APIView):
                 'avatarColor': profile.avatarColor if profile else 'bg-chart-3',
                 'bio': profile.bio if profile else '',
                 'phone': profile.phone if profile else '',
+                'dept': profile.department if profile else '',
+                'filiere': filiere,
+                'filieres': filieres,
+                'anneeUniversitaire': entry.anneeUniversitaire if entry else '',
             }
         })
+
+
+def build_me_payload(user) -> dict:
+    """Shared profile payload for /auth/me/ and profile updates."""
+    profile = getattr(user, 'profile', None)
+
+    is_master_admin = (user.email.lower() == ADMIN_EMAIL)
+    if is_master_admin and profile and profile.role != 'Admin':
+        profile.role = 'Admin'
+        profile.save()
+
+    name = user.first_name or user.username
+    parts = name.split()
+    initials = (parts[0][0] + (parts[-1][0] if len(parts) > 1 else '')).upper()
+
+    entry = None if is_master_admin else get_whitelist_entry(user)
+    if _viewer_is_student(user):
+        filieres = _student_viewer_filieres(user)
+    else:
+        filieres = entry.get_filieres() if entry else []
+    filiere = filieres[0] if filieres else ''
+    annee = entry.anneeUniversitaire if entry else ''
+
+    return {
+        'name': name,
+        'email': user.email,
+        'phone': profile.phone if profile else '',
+        'dept': profile.department if profile else '',
+        'filiere': filiere,
+        'filieres': filieres,
+        'anneeUniversitaire': annee,
+        'role': profile.role if profile else 'Student',
+        'bio': profile.bio if profile else '',
+        'avatarColor': profile.avatarColor if profile else 'bg-chart-3',
+        'avatarImg': profile.avatarImg if profile else None,
+        'initials': initials,
+        'code_apogee': profile.code_apogee if profile else '',
+        'responsibilities': profile.responsibilities if profile else [],
+    }
 
 
 class MeView(views.APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        user = request.user
-        profile = getattr(user, 'profile', None)
-
-        is_master_admin = (user.email.lower() == ADMIN_EMAIL)
-        if is_master_admin and profile and profile.role != 'Admin':
-            profile.role = 'Admin'
-            profile.save()
-
-        name = user.first_name or user.username
-        parts = name.split()
-        initials = (parts[0][0] + (parts[-1][0] if len(parts) > 1 else '')).upper()
-
-        return Response({
-            'name': name,
-            'email': user.email,
-            'phone': profile.phone if profile else '',
-            'dept': profile.department if profile else '',
-            'role': profile.role if profile else 'Student',
-            'bio': profile.bio if profile else '',
-            'avatarColor': profile.avatarColor if profile else 'bg-chart-3',
-            'avatarImg': profile.avatarImg if profile else None,
-            'initials': initials,
-            'code_apogee': profile.code_apogee if profile else '',
-            'responsibilities': profile.responsibilities if profile else [],
-        })
+        return Response(build_me_payload(request.user))
 
 
 class UserListView(views.APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
         users = User.objects.all().select_related('profile')
+        whitelist = {w.email.lower() if w.email else '': w for w in WhitelistedUser.objects.all()}
+        whitelist_apogee = {w.code_apogee: w for w in WhitelistedUser.objects.all() if w.code_apogee}
+        student_viewer = _viewer_is_student(request.user)
+        viewer_filieres = _student_viewer_filieres(request.user) if student_viewer else []
+        
         data = []
         for u in users:
             prof = getattr(u, 'profile', None)
+            role = prof.role if prof else 'Unknown'
+            
+            w_entry = None
+            if role == 'Student':
+                w_entry = _whitelist_entry_for_account(u, whitelist, whitelist_apogee)
+            else:
+                w_entry = whitelist.get(u.email.lower() if u.email else '')
+                
+            filiere_val = w_entry.filiere if w_entry else ''
+            filieres_val = w_entry.get_filieres() if w_entry else []
+
+            if student_viewer:
+                if role != 'Student' or not u.is_active:
+                    continue
+                if not _filieres_overlap(viewer_filieres, filieres_val):
+                    continue
+            
             data.append({
                 'id': u.id,
                 'username': u.username,
                 'name': u.first_name or u.username,
                 'email': u.email,
                 'is_active': u.is_active,
-                'role': prof.role if prof else 'Unknown',
+                'role': role,
                 'department': prof.department if prof else '',
                 'code_apogee': prof.code_apogee if prof else '',
                 'responsibilities': prof.responsibilities if prof else [],
@@ -207,10 +474,14 @@ class UserListView(views.APIView):
                 'avatarColor': prof.avatarColor if prof else 'bg-chart-3',
                 'bio': prof.bio if prof else '',
                 'phone': prof.phone if prof else '',
+                'filiere': filiere_val,
+                'filieres': filieres_val,
             })
         return Response(data)
 
     def put(self, request, pk):
+        if not _require_admin_user(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
         try:
             user = User.objects.get(pk=pk)
             is_active = request.data.get('is_active', user.is_active)
@@ -230,6 +501,7 @@ class UserListView(views.APIView):
 
 class ProfileUpdateView(views.APIView):
     permission_classes = [permissions.IsAuthenticated]
+    MAX_AVATAR_LEN = 600_000
 
     def put(self, request):
         user = request.user
@@ -238,22 +510,291 @@ class ProfileUpdateView(views.APIView):
             profile = UserProfile.objects.create(user=user)
 
         data = request.data
-        if 'name' in data:
-            user.first_name = data.get('name')
-            user.save()
-
         if 'phone' in data:
-            profile.phone = data.get('phone')
+            profile.phone = (data.get('phone') or '')[:20]
         if 'bio' in data:
-            profile.bio = data.get('bio')
+            profile.bio = data.get('bio') or ''
         if 'avatarColor' in data:
-            profile.avatarColor = data.get('avatarColor')
+            profile.avatarColor = data.get('avatarColor') or 'bg-chart-3'
         if 'avatarImg' in data:
-            profile.avatarImg = data.get('avatarImg')
-        
-        profile.save()
+            img = data.get('avatarImg')
+            if img and len(str(img)) > self.MAX_AVATAR_LEN:
+                return Response(
+                    {'error': 'Profile photo is too large. Please use an image under 500 KB.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            profile.avatarImg = img
 
-        return Response({'message': 'Profile updated successfully'})
+        profile.save()
+        return Response({**build_me_payload(user), 'message': 'Profile updated successfully'})
+
+    def patch(self, request):
+        return self.put(request)
+
+
+# ── Password policy (profile change-password) ─────────────────────────────────
+
+_PASSWORD_SYMBOL_RE = re.compile(r'[!@#$%^&*()_+\-=\[\]{};\':"\\|,.<>/?`~]')
+_COMMON_PASSWORDS = {
+    'password', 'password1', '12345678', '123456789', 'qwerty12', 'qwerty123',
+    'admin123', 'welcome1', 'letmein1', 'pfe12345', 'etudiant',
+}
+_WEAK_WORDS = [
+    'password', 'welcome', 'admin', 'student', 'teacher', 'login', 'qwerty',
+    'azerty', 'abcdef', 'iloveyou', 'monkey', 'dragon', 'master', 'sunshine',
+]
+_KEYBOARD_SEQUENCES = [
+    'qwerty', 'qwertz', 'azerty', 'asdfgh', 'zxcvbn', '1234567890', '0987654321',
+]
+
+
+def _norm_password_hint(s: str) -> str:
+    if not s:
+        return ''
+    s = unicodedata.normalize('NFD', s)
+    s = ''.join(c for c in s if unicodedata.category(c) != 'Mn')
+    return s.lower().strip()
+
+
+def _has_sequential_run(value: str, min_len: int = 4) -> bool:
+    s = (value or '').lower()
+    for i in range(len(s) - min_len + 1):
+        chunk = s[i:i + min_len]
+        if chunk.isdigit():
+            nums = [int(c) for c in chunk]
+            asc = all(nums[j + 1] - nums[j] == 1 for j in range(len(nums) - 1))
+            desc = all(nums[j] - nums[j + 1] == 1 for j in range(len(nums) - 1))
+            if asc or desc:
+                return True
+        elif chunk.isalpha():
+            ords = [ord(c) for c in chunk]
+            asc = all(ords[j + 1] - ords[j] == 1 for j in range(len(ords) - 1))
+            desc = all(ords[j] - ords[j + 1] == 1 for j in range(len(ords) - 1))
+            if asc or desc:
+                return True
+    return False
+
+
+def _validate_password_policy(password: str, user=None) -> list:
+    """Return list of error messages; empty list means valid."""
+    pwd = password or ''
+    pwd_lower = _norm_password_hint(pwd)
+    errors = []
+
+    if len(pwd) < 8:
+        errors.append('At least 8 characters.')
+    if not any(c.isupper() for c in pwd):
+        errors.append('One uppercase letter (A–Z).')
+    if not any(c.islower() for c in pwd):
+        errors.append('One lowercase letter (a–z).')
+    if not any(c.isdigit() for c in pwd):
+        errors.append('One number (0–9).')
+    if not _PASSWORD_SYMBOL_RE.search(pwd):
+        errors.append('One special character (! @ # $ & …).')
+
+    predictable = False
+    if pwd_lower in _COMMON_PASSWORDS:
+        predictable = True
+    elif any(len(w) >= 4 and w in pwd_lower for w in _WEAK_WORDS):
+        predictable = True
+    elif any(seq in pwd_lower for seq in _KEYBOARD_SEQUENCES):
+        predictable = True
+    elif _has_sequential_run(pwd):
+        predictable = True
+    elif re.search(
+        r'(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])|(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(19|20)\d{2}|^(19|20)\d{2}$',
+        pwd,
+    ):
+        predictable = True
+    elif user:
+        name = _norm_password_hint(user.first_name or user.username or '')
+        compact = name.replace(' ', '')
+        if len(compact) >= 3 and compact in pwd_lower:
+            predictable = True
+        else:
+            for part in name.split():
+                if len(part) >= 3 and part in pwd_lower:
+                    predictable = True
+                    break
+        email_local = _norm_password_hint((user.email or '').split('@')[0])
+        if len(email_local) >= 3 and email_local in pwd_lower:
+            predictable = True
+
+    if predictable:
+        errors.append('Not a common word, name, birthday, or sequence (1234, qwerty…).')
+
+    return errors
+
+
+class ChangePasswordView(views.APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        current = request.data.get('current_password') or request.data.get('currentPassword')
+        new_pwd = request.data.get('new_password') or request.data.get('newPassword')
+
+        if not current or not new_pwd:
+            return Response(
+                {'error': 'Current password and new password are required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = request.user
+        if not user.check_password(current):
+            return Response({'error': 'Current password is incorrect.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        policy_errors = _validate_password_policy(new_pwd, user)
+        if policy_errors:
+            return Response({'error': ' '.join(policy_errors)}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            validate_password(new_pwd, user)
+        except ValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
+        user.set_password(new_pwd)
+        user.save()
+        return Response({'message': 'Password changed successfully.'})
+
+
+def _resolve_user_for_password_reset(email: str = '', code_apogee: str = ''):
+    """Find a registered user by email or NumApogée username."""
+    user = None
+    if email:
+        user = User.objects.filter(email__iexact=email).first()
+    if not user and code_apogee:
+        user = User.objects.filter(username=code_apogee).first()
+    return user
+
+
+def _recovery_email_for_user(user) -> str:
+    target = (user.email or '').strip()
+    if target:
+        return target
+    entry = get_whitelist_entry(user)
+    if entry and entry.email:
+        return entry.email.strip()
+    return ''
+
+
+def _mask_email(email: str) -> str:
+    if '@' not in email:
+        return email
+    local, domain = email.split('@', 1)
+    if len(local) <= 2:
+        masked_local = local[0] + '***'
+    else:
+        masked_local = local[0] + '***' + local[-1]
+    return f'{masked_local}@{domain}'
+
+
+class ForgotPasswordView(views.APIView):
+    """
+    POST /api/auth/forgot-password/
+    Body: { "email": "..." } OR { "code_apogee": "..." }
+    Sends a reset link valid for 30 minutes when the account has a registered email.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        email = (request.data.get('email') or '').lower().strip()
+        code_apogee = str(request.data.get('code_apogee') or request.data.get('identifier') or '').strip()
+        generic_msg = 'If an account exists with a registered email, we sent a password reset link.'
+
+        if not email and not code_apogee:
+            return Response(
+                {'error': 'Enter your email or NumApogée.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = _resolve_user_for_password_reset(email=email, code_apogee=code_apogee)
+        if not user:
+            return Response({'message': generic_msg})
+
+        target_email = _recovery_email_for_user(user)
+        if not target_email:
+            return Response(
+                {
+                    'error': (
+                        'No email is linked to this account. '
+                        'Please contact your administrator to reset your password.'
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = default_token_generator.make_token(user)
+        frontend_url = getattr(settings, 'FRONTEND_URL', 'http://localhost:5173').rstrip('/')
+        reset_link = f'{frontend_url}/reset-password?uid={uid}&token={token}'
+
+        subject = 'PFE Manager — Reset your password'
+        body = (
+            f'Hello {user.first_name or user.username},\n\n'
+            f'We received a request to reset your PFE Manager password.\n\n'
+            f'Click the link below to choose a new password (valid for 30 minutes):\n'
+            f'{reset_link}\n\n'
+            f'If you did not request this, you can ignore this email.\n\n'
+            f'— PFE Manager'
+        )
+        send_mail(
+            subject,
+            body,
+            getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@pfemanager.local'),
+            [target_email],
+            fail_silently=False,
+        )
+
+        return Response({
+            'message': generic_msg,
+            'email': _mask_email(target_email),
+        })
+
+
+class ResetPasswordView(views.APIView):
+    """
+    POST /api/auth/reset-password/
+    Body: { "uid": "...", "token": "...", "password": "..." }
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        uid = request.data.get('uid') or ''
+        token = request.data.get('token') or ''
+        password = request.data.get('password') or ''
+
+        if not uid or not token or not password:
+            return Response(
+                {'error': 'Reset link, token, and new password are required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            user_id = force_str(urlsafe_base64_decode(uid))
+            user = User.objects.get(pk=user_id)
+        except (TypeError, ValueError, OverflowError, User.DoesNotExist):
+            return Response({'error': 'Invalid or expired reset link.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not default_token_generator.check_token(user, token):
+            return Response(
+                {'error': 'Invalid or expired reset link. Please request a new one.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        policy_errors = _validate_password_policy(password, user)
+        if policy_errors:
+            return Response({'error': ' '.join(policy_errors)}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            validate_password(password, user)
+        except ValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
+        user.set_password(password)
+        user.save()
+        Token.objects.filter(user=user).delete()
+
+        return Response({'message': 'Password reset successfully. You can now sign in.'})
 
 
 class WhitelistView(views.APIView):
@@ -264,20 +805,26 @@ class WhitelistView(views.APIView):
     PUT  /api/auth/whitelist/<pk>/  -> update a whitelisted user
     DELETE /api/auth/whitelist/<pk>/-> remove a user from the whitelist
     """
-    permission_classes = [permissions.AllowAny]  # Protect in production with IsAdminUser
+    permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
         entries = WhitelistedUser.objects.all().order_by('role', 'full_name')
+        if _viewer_is_student(request.user):
+            entries = [e for e in entries if _whitelist_visible_to_student_viewer(request.user, e)]
         data = [
             {
                 'id': e.id,
                 'full_name': e.full_name,
-                'email': e.email,
-                'code_apogee': e.code_apogee,
+                'nom': e.nom,
+                'prenom': e.prenom,
+                'email': e.email or '',
+                'code_apogee': e.code_apogee or '',
                 'role': e.role,
                 'responsibilities': e.responsibilities,
-                'filiere': e.filiere,
-                'department': e.department,
+                'filiere': e.filiere or '',
+                'filieres': e.get_filieres(),
+                'department': e.department or '',
+                'anneeUniversitaire': e.anneeUniversitaire or '',
                 'is_active': e.is_active,
             }
             for e in entries
@@ -285,18 +832,23 @@ class WhitelistView(views.APIView):
         return Response(data)
 
     def post(self, request):
+        if not _require_admin_user(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
         d = request.data
         email = d.get('email', '').lower().strip()
         if not email or not d.get('full_name') or not d.get('role'):
             return Response({'error': 'full_name, email, and role are required.'}, status=status.HTTP_400_BAD_REQUEST)
         if WhitelistedUser.objects.filter(email=email).exists():
             return Response({'error': 'This email is already in the whitelist.'}, status=status.HTTP_400_BAD_REQUEST)
+        role = d.get('role', 'Student')
         entry = WhitelistedUser.objects.create(
             full_name=d.get('full_name'),
             email=email,
             code_apogee=d.get('code_apogee', ''),
-            role=d.get('role', 'Student'),
-            responsibilities=d.get('responsibilities', []),
+            role=role,
+            responsibilities=_normalize_teacher_responsibilities(
+                role, d.get('responsibilities', [])
+            ),
             filiere=d.get('filiere', ''),
             department=d.get('department', ''),
             is_active=d.get('is_active', True),
@@ -304,28 +856,47 @@ class WhitelistView(views.APIView):
         return Response({'message': f'{entry.full_name} added to whitelist.', 'id': entry.id}, status=status.HTTP_201_CREATED)
 
     def put(self, request, pk):
+        if not _require_admin_user(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
         try:
             entry = WhitelistedUser.objects.get(pk=pk)
         except WhitelistedUser.DoesNotExist:
             return Response({'error': 'Entry not found.'}, status=status.HTTP_404_NOT_FOUND)
         d = request.data
         entry.full_name = d.get('full_name', entry.full_name)
+        entry.nom = d.get('nom', entry.nom)
+        entry.prenom = d.get('prenom', entry.prenom)
         entry.code_apogee = d.get('code_apogee', entry.code_apogee)
         entry.role = d.get('role', entry.role)
-        entry.responsibilities = d.get('responsibilities', entry.responsibilities)
+        entry.responsibilities = _normalize_teacher_responsibilities(
+            entry.role,
+            d.get('responsibilities', entry.responsibilities),
+        )
         entry.filiere = d.get('filiere', entry.filiere)
+        entry.filieres = d.get('filieres', entry.filieres)
         entry.department = d.get('department', entry.department)
+        entry.anneeUniversitaire = d.get('anneeUniversitaire', entry.anneeUniversitaire)
         entry.is_active = d.get('is_active', entry.is_active)
         entry.save()
-        # If the user already has an account, sync immediately
-        try:
-            user = User.objects.get(email=entry.email)
-            sync_profile_from_whitelist(user, entry)
-        except User.DoesNotExist:
-            pass
+        # Sync existing registered user (by email or code_apogee)
+        synced_user = None
+        if entry.email:
+            try:
+                synced_user = User.objects.get(email=entry.email)
+            except User.DoesNotExist:
+                pass
+        if not synced_user and entry.code_apogee:
+            try:
+                synced_user = User.objects.get(username=entry.code_apogee)
+            except User.DoesNotExist:
+                pass
+        if synced_user:
+            sync_profile_from_whitelist(synced_user, entry)
         return Response({'message': f'{entry.full_name} updated successfully.'})
 
     def delete(self, request, pk):
+        if not _require_admin_user(request.user):
+            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
         try:
             entry = WhitelistedUser.objects.get(pk=pk)
             name = entry.full_name
@@ -338,14 +909,18 @@ class WhitelistView(views.APIView):
 class WhitelistImportView(views.APIView):
     """
     POST /api/auth/whitelist/import/
-    Accepts a JSON array of students to bulk-import into the whitelist.
-    Each item: { full_name, email, code_apogee, filiere, department }
+    Accepts a JSON array of students in the new academic format.
+    New format: { NumApogee, nom, prenom, filiere, anneeUniversitaire }
+    Legacy format also supported: { full_name, email, code_apogee, filiere, department }
     Role is always 'Student', responsibilities always [].
-    Returns a summary: { created, updated, errors }
+    Returns: { created, updated, errors }
     """
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
+        if not _require_admin_user(request.user):
+            return Response({'error': 'Admin access required.'}, status=status.HTTP_403_FORBIDDEN)
+
         items = request.data if isinstance(request.data, list) else request.data.get('students', [])
         if not items:
             return Response({'error': 'No data provided. Send a JSON array of students.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -353,38 +928,92 @@ class WhitelistImportView(views.APIView):
         created, updated, errors = 0, 0, []
 
         for i, item in enumerate(items):
-            email = str(item.get('email', '')).lower().strip()
-            full_name = str(item.get('full_name', '')).strip()
-            code_apogee = str(item.get('code_apogee', '')).strip() or None
+            # --- Detect format: new academic format vs legacy ---
+            num_apogee = str(item.get('NumApogee', '')).strip()
+            nom = str(item.get('nom', '')).strip()
+            prenom = str(item.get('prenom', '')).strip()
+            annee = str(item.get('anneeUniversitaire', '')).strip()
+
+            # Legacy fields
+            email = str(item.get('email', '')).lower().strip() or None
+            legacy_full_name = str(item.get('full_name', '')).strip()
+            legacy_apogee = str(item.get('code_apogee', '')).strip() or None
+
+            # Resolve values
+            code_apogee = num_apogee or legacy_apogee or None
             filiere = str(item.get('filiere', '')).strip() or None
             department = str(item.get('department', '')).strip() or None
 
-            if not email or not full_name:
-                errors.append({'row': i + 1, 'reason': 'full_name and email are required.'})
+            # Build full_name
+            if nom and prenom:
+                full_name = f'{prenom} {nom}'
+            elif legacy_full_name:
+                full_name = legacy_full_name
+            else:
+                errors.append({'row': i + 1, 'reason': 'nom+prenom or full_name is required.'})
                 continue
 
-            obj, was_created = WhitelistedUser.objects.update_or_create(
-                email=email,
-                defaults={
-                    'full_name': full_name,
-                    'code_apogee': code_apogee,
-                    'role': 'Student',
-                    'responsibilities': [],
-                    'filiere': filiere,
-                    'department': department,
-                    'is_active': True,
-                }
-            )
+            # Require NumApogee (new) or email (legacy) as identifier
+            if not code_apogee and not email:
+                errors.append({'row': i + 1, 'reason': 'NumApogee (or email) is required.'})
+                continue
+
+            # Upsert: use code_apogee as primary key for new format, email for legacy
+            if code_apogee:
+                obj, was_created = WhitelistedUser.objects.update_or_create(
+                    code_apogee=code_apogee,
+                    defaults={
+                        'full_name': full_name,
+                        'nom': nom,
+                        'prenom': prenom,
+                        'email': email,  # may be None
+                        'role': 'Student',
+                        'responsibilities': [],
+                        'filiere': filiere,
+                        'filieres': [filiere] if filiere else [],
+                        'department': department,
+                        'anneeUniversitaire': annee,
+                        'is_active': True,
+                    }
+                )
+            else:
+                obj, was_created = WhitelistedUser.objects.update_or_create(
+                    email=email,
+                    defaults={
+                        'full_name': full_name,
+                        'role': 'Student',
+                        'responsibilities': [],
+                        'filiere': filiere,
+                        'filieres': [filiere] if filiere else [],
+                        'department': department,
+                        'anneeUniversitaire': annee,
+                        'is_active': True,
+                    }
+                )
+
             if was_created:
                 created += 1
             else:
                 updated += 1
-                # Sync existing user if already registered
+
+            # Auto-create Dept + Filière for this filière (runs for all rows)
+            if filiere:
+                ensure_filiere_and_department(filiere)
+
+            # Sync existing registered user (profile, dept, filière)
+            synced_user = None
+            if code_apogee:
                 try:
-                    user = User.objects.get(email=email)
-                    sync_profile_from_whitelist(user, obj)
+                    synced_user = User.objects.get(username=code_apogee)
                 except User.DoesNotExist:
                     pass
+            if not synced_user and email:
+                try:
+                    synced_user = User.objects.get(email=email)
+                except User.DoesNotExist:
+                    pass
+            if synced_user:
+                sync_profile_from_whitelist(synced_user, obj)
 
         return Response({
             'message': f'Import complete: {created} created, {updated} updated, {len(errors)} errors.',
@@ -405,6 +1034,8 @@ class EncadrantStudentsView(views.APIView):
     def get(self, request):
         from .models import Team
         encadrant_name = request.query_params.get('encadrant')
+        if encadrant_name and not _require_admin_user(request.user):
+            return Response({'error': 'Admin access required to query another encadrant.'}, status=status.HTTP_403_FORBIDDEN)
         if not encadrant_name:
             # Use the logged-in user's name
             encadrant_name = request.user.first_name or request.user.username
