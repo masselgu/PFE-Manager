@@ -4,7 +4,7 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.contrib.auth.models import User
 from django.db import models
-from .models import Filiere, Team, Topic, Submission, Defense, Department, Announcement, AcademicYear, Message, UserProfile, Notification, Milestone
+from .models import Filiere, Team, Topic, Submission, Defense, Department, Announcement, AcademicYear, Message, UserProfile, Notification, Milestone, WhitelistedUser
 from .serializers import (
     FiliereSerializer, TeamSerializer, TopicSerializer, SubmissionSerializer,
     DefenseSerializer, DepartmentSerializer, AnnouncementSerializer, AcademicYearSerializer,
@@ -294,6 +294,121 @@ def _is_teacher_name(name: str) -> bool:
 def _is_admin_name(name: str) -> bool:
     role = _lookup_person_role(name)
     return role in ('Admin', 'Administrator')
+
+
+def _norm_audience(aud: str) -> str:
+    raw = (aud or '').strip()
+    lower = raw.lower()
+    if lower in ('all', 'all users'):
+        return 'All Users'
+    if lower in ('students', 'student'):
+        return 'Students'
+    if lower in ('teachers', 'teacher', 'encadrants', 'encadrant'):
+        return 'Teachers'
+    if lower in ('admins', 'admin', 'administrator'):
+        return 'Admins'
+    return raw
+
+
+def _is_admin_author(author: str) -> bool:
+    author_norm = _norm_person_name(author)
+    return author_norm in ('admin', 'administrator') or _is_admin_name(author)
+
+
+def _get_student_team(user):
+    name = _display_name(user)
+    for team in Team.objects.all():
+        if name in (team.members or []):
+            return team
+    return None
+
+
+def _is_student_user(user) -> bool:
+    if is_admin(user) or is_teacher(user) or is_encadrant(user):
+        return False
+    profile = getattr(user, 'profile', None)
+    role = (profile.role if profile else '') or 'Student'
+    return role == 'Student'
+
+
+def _announcement_visible_to_user(user, announcement) -> bool:
+    if is_admin(user):
+        return True
+
+    author = announcement.author or ''
+    author_norm = _norm_person_name(author)
+    me = _display_name(user)
+    me_norm = _norm_person_name(me)
+    aud = _norm_audience(getattr(announcement, 'audience', '') or 'All Users')
+
+    if author_norm == me_norm:
+        return True
+
+    if _is_admin_author(author):
+        return True
+
+    if _is_student_user(user):
+        team = _get_student_team(user)
+        enc = _norm_person_name((team.encadrant or team.supervisor or '') if team else '')
+        team_name = _norm_person_name(team.name if team else '')
+        if aud == 'My Teams':
+            return bool(enc) and author_norm == enc
+        if team_name and _norm_person_name(aud) == team_name:
+            return True
+        if aud in ('All Users', 'Students'):
+            return bool(enc) and author_norm == enc
+        return False
+
+    if is_encadrant(user) or is_teacher(user):
+        if author_norm != me_norm and Team.objects.filter(encadrant__iexact=author).exists():
+            return False
+        if aud in ('All Users', 'Students', 'Teachers', 'My Teams'):
+            return author_norm == me_norm
+        supervised = Team.objects.filter(encadrant__iexact=me).values_list('name', flat=True)
+        aud_norm = _norm_person_name(aud)
+        return any(_norm_person_name(name) == aud_norm for name in supervised)
+
+    return False
+
+
+def _team_names_in_scope_for_user(user) -> list | None:
+    """Team names visible to this user for submissions/defenses. None = all teams (admin)."""
+    if is_admin(user):
+        return None
+
+    if is_chef_departement(user):
+        entry = get_whitelist_entry(user)
+        dept = entry.department if entry else ''
+        if dept:
+            filiere_names = list(Filiere.objects.filter(department__iexact=dept).values_list('name', flat=True))
+            if not filiere_names:
+                filiere_names = list(
+                    WhitelistedUser.objects.filter(department__iexact=dept, is_active=True)
+                    .exclude(filiere='').exclude(filiere__isnull=True)
+                    .values_list('filiere', flat=True).distinct()
+                )
+            if filiere_names:
+                names = []
+                for team in Team.objects.all():
+                    if any(_filieres_match(team.filiere or '', f) for f in filiere_names):
+                        names.append(team.name)
+                return names
+
+    if is_chef_filiere(user):
+        user_filieres = _get_user_filieres(user)
+        if user_filieres:
+            names = []
+            for team in Team.objects.all():
+                if any(_filieres_match(team.filiere or '', f) for f in user_filieres):
+                    names.append(team.name)
+            return names
+
+    if is_encadrant(user) or is_teacher(user):
+        me = _display_name(user)
+        return list(Team.objects.filter(encadrant__iexact=me).values_list('name', flat=True))
+
+    team = _get_student_team(user)
+    return [team.name] if team else []
 
 
 def _get_allowed_message_contacts(user) -> list:
@@ -913,14 +1028,20 @@ class SubmissionViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
         user = self.request.user
         if not user.is_authenticated:
             return self.queryset.none()
-        if is_admin(user) or is_chef_filiere(user) or is_encadrant(user) or is_chef_departement(user):
+
+        scoped_teams = _team_names_in_scope_for_user(user)
+        if scoped_teams is None:
             return self.queryset.all()
+        if not scoped_teams:
+            return self.queryset.none()
+
         user_name = user.first_name or user.username
-        user_teams = Team.objects.filter(members__contains=user_name).values_list('name', flat=True)
-        return self.queryset.filter(
-            models.Q(owner=user) | 
-            models.Q(team__in=user_teams)
-        ).distinct()
+        if _is_student_user(user):
+            return self.queryset.filter(
+                models.Q(owner=user) | models.Q(team__in=scoped_teams)
+            ).distinct()
+
+        return self.queryset.filter(team__in=scoped_teams).distinct()
 
     @action(detail=True, methods=['post'], url_path='feedback')
     def add_feedback(self, request, pk=None):
@@ -943,14 +1064,17 @@ class DefenseViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
         user = self.request.user
         if not user.is_authenticated:
             return self.queryset.none()
-        if is_admin(user) or is_chef_filiere(user) or is_encadrant(user) or is_chef_departement(user):
+
+        scoped_teams = _team_names_in_scope_for_user(user)
+        if scoped_teams is None:
             return self.queryset.all()
-        user_name = user.first_name or user.username
-        user_teams = Team.objects.filter(members__contains=user_name).values_list('name', flat=True)
-        return self.queryset.filter(
-            models.Q(owner=user) | 
-            models.Q(team__in=user_teams)
-        ).distinct()
+        if not scoped_teams:
+            return self.queryset.none()
+
+        if _is_student_user(user):
+            return self.queryset.filter(team__in=scoped_teams).distinct()
+
+        return self.queryset.filter(team__in=scoped_teams).distinct()
 
     def create(self, request, *args, **kwargs):
         """Only Admin or Chef de Département can schedule defenses."""
@@ -993,6 +1117,18 @@ class AnnouncementViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     queryset = Announcement.objects.all()
     serializer_class = AnnouncementSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user.is_authenticated:
+            return self.queryset.none()
+        if is_admin(user):
+            return self.queryset.all()
+        visible_ids = [
+            ann.pk for ann in self.queryset.all()
+            if _announcement_visible_to_user(user, ann)
+        ]
+        return self.queryset.filter(pk__in=visible_ids)
 
     def create(self, request, *args, **kwargs):
         """Admin, Chef de Département, Chef de Filière, and Encadrants can publish announcements."""
@@ -1201,6 +1337,36 @@ class MessageViewSet(viewsets.ModelViewSet):
         serializer.save()
 
 
+def _users_for_notification_audience(audience: str):
+    """Resolve active users for a broadcast audience."""
+    qs = User.objects.filter(is_active=True).select_related('profile')
+
+    if audience == 'Students':
+        wl = WhitelistedUser.objects.filter(role='Student', is_active=True)
+        return qs.filter(
+            models.Q(profile__role='Student')
+            | models.Q(email__in=wl.values_list('email', flat=True))
+            | models.Q(username__in=wl.values_list('code_apogee', flat=True))
+        ).distinct()
+
+    if audience == 'Teachers':
+        wl = WhitelistedUser.objects.filter(role='Teacher', is_active=True)
+        return qs.filter(
+            models.Q(profile__role__in=['Teacher', 'Encadrant'])
+            | models.Q(email__in=wl.values_list('email', flat=True))
+        ).distinct()
+
+    if audience == 'Admins':
+        return qs.filter(
+            models.Q(is_staff=True) | models.Q(profile__role__in=['Admin', 'Administrator'])
+        ).distinct()
+
+    if audience == 'All Users':
+        return qs.distinct()
+
+    return None
+
+
 class NotificationViewSet(viewsets.ModelViewSet):
     serializer_class = NotificationSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -1222,13 +1388,39 @@ class NotificationViewSet(viewsets.ModelViewSet):
         return super().update(request, *args, **kwargs)
 
     def partial_update(self, request, *args, **kwargs):
-        if not is_admin(request.user) and set(request.data.keys()) - {'unread'}:
-            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        notification = self.get_object()
+        allowed_keys = set(request.data.keys())
+
+        if is_admin(request.user):
+            if allowed_keys - {'unread', 'text'}:
+                return Response({'error': 'Only unread and text can be updated.'}, status=status.HTTP_400_BAD_REQUEST)
+            if 'text' in request.data and notification.type == 'team_invite':
+                return Response({'error': 'Team invitations cannot be edited.'}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            if allowed_keys - {'unread'}:
+                return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
+        if 'text' in request.data:
+            text = (request.data.get('text') or '').strip()
+            if not text:
+                return Response({'error': 'Notification message is required.'}, status=status.HTTP_400_BAD_REQUEST)
+            if len(text) > 255:
+                return Response({'error': 'Message must be 255 characters or fewer.'}, status=status.HTTP_400_BAD_REQUEST)
+
         return super().partial_update(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):
-        if not is_admin(request.user):
-            return Response({'error': 'Permission denied. Admin role required.'}, status=status.HTTP_403_FORBIDDEN)
+        notification = self.get_object()
+        owns = (
+            notification.user_id == request.user.id
+            or (
+                request.user.email
+                and notification.email
+                and notification.email.lower() == request.user.email.lower()
+            )
+        )
+        if not is_admin(request.user) and not owns:
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
         return super().destroy(request, *args, **kwargs)
 
     @action(detail=False, methods=['post'], url_path='broadcast')
@@ -1244,21 +1436,16 @@ class NotificationViewSet(viewsets.ModelViewSet):
         if len(text) > 255:
             return Response({'error': 'Message must be 255 characters or fewer.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        users_qs = User.objects.filter(is_active=True).select_related('profile')
-        if audience == 'Students':
-            users_qs = users_qs.filter(profile__role='Student')
-        elif audience == 'Teachers':
-            users_qs = users_qs.filter(profile__role__in=['Teacher', 'Encadrant'])
-        elif audience == 'Admins':
-            users_qs = users_qs.filter(
-                models.Q(is_staff=True) | models.Q(profile__role__in=['Admin', 'Administrator'])
-            )
-        elif audience != 'All Users':
+        users_qs = _users_for_notification_audience(audience)
+        if users_qs is None:
             return Response({'error': 'Invalid audience.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        created = 0
-        for user in users_qs.distinct():
-            Notification.objects.create(
+        recipients = list(users_qs)
+        recipient_ids = {user.id for user in recipients}
+        created_rows = []
+
+        for user in recipients:
+            row = Notification.objects.create(
                 user=user,
                 email=user.email or None,
                 sender=request.user,
@@ -1266,11 +1453,29 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 type='general',
                 unread=True,
             )
-            created += 1
+            created_rows.append(row)
+
+        # Always show a copy in the sender's inbox (without duplicating if already a recipient).
+        if request.user.id not in recipient_ids:
+            sender_row = Notification.objects.create(
+                user=request.user,
+                email=request.user.email or None,
+                sender=request.user,
+                text=f'[Sent to {audience}] {text}',
+                type='sent',
+                unread=True,
+            )
+            created_rows.append(sender_row)
+
+        sender_copy = next(
+            (row for row in created_rows if row.user_id == request.user.id),
+            None,
+        )
 
         return Response({
-            'message': f'Notification sent to {created} user{"s" if created != 1 else ""}.',
-            'count': created,
+            'message': f'Notification sent to {len(recipients)} user{"s" if len(recipients) != 1 else ""}.',
+            'count': len(recipients),
+            'notification': NotificationSerializer(sender_copy).data if sender_copy else None,
         })
 
     @action(detail=False, methods=['post'], url_path='mark-all-read')

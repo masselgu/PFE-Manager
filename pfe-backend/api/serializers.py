@@ -1,5 +1,33 @@
 from rest_framework import serializers
-from .models import Filiere, Team, Topic, Submission, Defense, Department, Announcement, AcademicYear, Message, UserProfile, Notification, Milestone
+from django.contrib.auth.models import User
+from .models import Filiere, Team, Topic, Submission, Defense, Department, Announcement, AcademicYear, Message, UserProfile, Notification, Milestone, WhitelistedUser
+
+
+def _norm_author_name(name: str) -> str:
+    import unicodedata
+    return unicodedata.normalize('NFD', (name or '')).encode('ascii', 'ignore').decode('utf-8').lower().strip()
+
+
+def _lookup_author_role(name: str) -> str:
+    n = (name or '').strip()
+    if not n:
+        return ''
+    n_norm = _norm_author_name(n)
+    for entry in WhitelistedUser.objects.filter(is_active=True):
+        if _norm_author_name(entry.full_name) == n_norm:
+            return entry.role or ''
+    for u in User.objects.filter(is_active=True).select_related('profile'):
+        display = u.first_name or u.username
+        if _norm_author_name(display) == n_norm:
+            prof = getattr(u, 'profile', None)
+            role = (prof.role if prof else '') or ''
+            if role in ('Admin', 'Administrator') or u.is_staff:
+                return 'Admin'
+            return role
+    if Team.objects.filter(encadrant__iexact=n).exists():
+        return 'Teacher'
+    return ''
+
 
 class FiliereSerializer(serializers.ModelSerializer):
     class Meta:
@@ -42,9 +70,14 @@ class DepartmentSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 class AnnouncementSerializer(serializers.ModelSerializer):
+    author_role = serializers.SerializerMethodField()
+
     class Meta:
         model = Announcement
         fields = '__all__'
+
+    def get_author_role(self, obj):
+        return _lookup_author_role(obj.author or '')
 
 class AcademicYearSerializer(serializers.ModelSerializer):
     class Meta:
@@ -78,9 +111,17 @@ class UserProfileSerializer(serializers.ModelSerializer):
         fields = ['code_apogee', 'responsibilities', 'role', 'department', 'phone', 'bio', 'avatarColor']
 
 class NotificationSerializer(serializers.ModelSerializer):
+    sender_name = serializers.SerializerMethodField()
+
     class Meta:
         model = Notification
         fields = '__all__'
+        read_only_fields = ['created_at', 'sender', 'sender_name']
+
+    def get_sender_name(self, obj):
+        if not obj.sender:
+            return ''
+        return obj.sender.first_name or obj.sender.username or obj.sender.email or ''
 
 class MilestoneSerializer(serializers.ModelSerializer):
     class Meta:

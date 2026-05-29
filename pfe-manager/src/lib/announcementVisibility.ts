@@ -32,10 +32,27 @@ export type AnnouncementVisibilityContext = {
   allTeams: { encadrant?: string; supervisor?: string }[];
 };
 
+function isAdminAuthor(announcement: { author?: string; author_role?: string }): boolean {
+  const role = normStr(announcement.author_role || "");
+  if (role === "admin" || role === "administrator") return true;
+  const a = normStr(announcement.author || "");
+  return a === "admin" || a === "administrator";
+}
+
+function myEncadrantName(ctx: AnnouncementVisibilityContext): string {
+  return normStr(ctx.myTeam?.encadrant || ctx.myTeam?.supervisor || "");
+}
+
+function isEncadrantAuthor(author: string, allTeams: TeamRef[]): boolean {
+  const authorNorm = normStr(author);
+  return allTeams.some((t) => normStr(t.encadrant || t.supervisor || "") === authorNorm);
+}
+
 export function canSeeAnnouncement(
   announcement: {
     audience?: string;
     author?: string;
+    author_role?: string;
   },
   ctx: AnnouncementVisibilityContext
 ): boolean {
@@ -43,47 +60,39 @@ export function canSeeAnnouncement(
 
   const aud = normalizeAudience(announcement.audience || "All Users");
   const author = announcement.author || "";
+  const authorNorm = normStr(author);
   const userNorm = normStr(ctx.userName);
 
-  if (author && normStr(author) === userNorm) return true;
+  if (authorNorm && authorNorm === userNorm) return true;
 
-  // Global announcements — visible to every user
-  if (aud === "All Users") return true;
-
-  if (aud === "Students" && ctx.isStudent) return true;
-  if (aud === "Teachers" && ctx.isEncadrant) return true;
-  if (aud === "Admins" && ctx.isAdmin) return true;
-
-  const teacherNames = [
-    "mohamed tazi",
-    "khalid benchekroun",
-    "hassan el ouali",
-    "hassan elouali",
-    ...ctx.allTeams.map((t) => normStr(t.encadrant || t.supervisor || "")),
-  ].filter(Boolean);
-
-  const isFromTeacher = teacherNames.includes(normStr(author));
-  const isFromMe = normStr(author) === userNorm;
+  // All users can see announcements published by an admin.
+  if (isAdminAuthor(announcement)) return true;
 
   if (ctx.isStudent) {
-    if (isFromTeacher && ctx.myTeam) {
-      const isFromMyEncadrant =
-        normStr(ctx.myTeam.encadrant || ctx.myTeam.supervisor || "") === normStr(author);
-      if (!isFromMyEncadrant) return false;
+    const encadrant = myEncadrantName(ctx);
+    const myTeamName = normStr(ctx.myTeam?.name || "");
+
+    if (aud === "My Teams") {
+      return encadrant !== "" && authorNorm === encadrant;
     }
-    if (ctx.myTeam) {
-      if (aud === "My Teams" && normStr(ctx.myTeam.encadrant || ctx.myTeam.supervisor || "") === normStr(author)) {
-        return true;
-      }
-      if (normStr(aud) === normStr(ctx.myTeam.name || "")) return true;
+    if (myTeamName && aud === myTeamName) {
+      return true;
     }
+    if (aud === "All Users" || aud === "Students") {
+      return encadrant !== "" && authorNorm === encadrant;
+    }
+    return false;
   }
 
   if (ctx.isEncadrant) {
-    if (isFromTeacher && !isFromMe) return false;
-    if (author === "Admin" && aud === "Teachers") return true;
+    if (authorNorm !== userNorm && isEncadrantAuthor(author, ctx.allTeams)) {
+      return false;
+    }
+    if (aud === "All Users" || aud === "Students" || aud === "Teachers" || aud === "My Teams") {
+      return authorNorm === userNorm;
+    }
     const supervisedNames = ctx.supervisedTeams.map((t) => normStr(t.name || ""));
-    if (supervisedNames.includes(normStr(aud))) return true;
+    return supervisedNames.includes(normStr(aud));
   }
 
   return false;

@@ -22,6 +22,8 @@ import {
   UserCog,
   X,
   Trash2,
+  Pencil,
+  Check,
   Search as SearchIcon,
   Menu,
   type LucideIcon,
@@ -345,6 +347,9 @@ export function DashboardLayout({
   const [newAudience, setNewAudience] = useState("All Users");
   const [sendingNotif, setSendingNotif] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
+  const [editingNotifId, setEditingNotifId] = useState<number | null>(null);
+  const [editingNotifText, setEditingNotifText] = useState("");
+  const [savingNotifEdit, setSavingNotifEdit] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
   const isAdminViewer = isAdminRole(profile?.role);
 
@@ -386,6 +391,9 @@ export function DashboardLayout({
       toast.success(res.message || "Notification sent");
       setNewText("");
       setShowCompose(false);
+      if (res.notification) {
+        setNotifs((prev) => [res.notification, ...prev.filter((n) => n.id !== res.notification.id)]);
+      }
       fetchNotifs();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to send notification");
@@ -418,6 +426,50 @@ export function DashboardLayout({
       setNotifs((prev) => prev.map((n) => (n.id === id ? { ...n, unread: false } : n)));
     } catch {
       /* ignore */
+    }
+  }
+
+  async function handleDeleteNotif(id: number) {
+    try {
+      await fetchFromApi(`/notifications/${id}/`, { method: "DELETE" });
+      setNotifs((prev) => prev.filter((n) => n.id !== id));
+      if (editingNotifId === id) {
+        setEditingNotifId(null);
+        setEditingNotifText("");
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete notification");
+    }
+  }
+
+  function startEditNotif(n: { id: number; text: string; type?: string }) {
+    if (!isAdminViewer || n.type === "team_invite") return;
+    setEditingNotifId(n.id);
+    setEditingNotifText(n.text);
+  }
+
+  async function handleSaveNotifEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (editingNotifId == null) return;
+    const text = editingNotifText.trim();
+    if (!text) {
+      toast.error("Notification message is required");
+      return;
+    }
+    setSavingNotifEdit(true);
+    try {
+      const updated = await fetchFromApi(`/notifications/${editingNotifId}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ text }),
+      });
+      setNotifs((prev) => prev.map((n) => (n.id === editingNotifId ? { ...n, ...updated } : n)));
+      setEditingNotifId(null);
+      setEditingNotifText("");
+      toast.success("Notification updated");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to update notification");
+    } finally {
+      setSavingNotifEdit(false);
     }
   }
 
@@ -826,35 +878,97 @@ export function DashboardLayout({
                     {notifs.map((n) => (
                       <li
                         key={n.id}
-                        className="group relative flex flex-col gap-2 px-4 py-3 hover:bg-surface/50 transition cursor-pointer"
-                        onClick={() => handleMarkOneRead(n.id)}
+                        className="group relative flex flex-col gap-2 px-4 py-3 hover:bg-surface/50 transition"
                       >
                         <div className="flex items-start gap-3">
-                          <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.unread ? "bg-chart-3" : "bg-muted"}`} />
-                          <div className="flex-1 pr-6">
-                            <p className={`text-sm ${n.unread ? "font-semibold text-dashboard-foreground" : "text-muted-foreground"}`}>
-                              {n.text}
-                            </p>
-                            <p className="text-xs text-muted-foreground">{new Date(n.created_at).toLocaleString()}</p>
+                          <button
+                            type="button"
+                            onClick={() => handleMarkOneRead(n.id)}
+                            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.unread ? "bg-chart-3" : "bg-muted"}`}
+                            aria-label={n.unread ? "Mark as read" : "Read"}
+                          />
+                          <div className="min-w-0 flex-1 pr-14">
+                            {editingNotifId === n.id ? (
+                              <form onSubmit={handleSaveNotifEdit} className="space-y-2" onClick={(e) => e.stopPropagation()}>
+                                <textarea
+                                  value={editingNotifText}
+                                  onChange={(e) => setEditingNotifText(e.target.value)}
+                                  maxLength={255}
+                                  rows={2}
+                                  className="w-full resize-none rounded-lg border border-border/60 bg-dashboard-card px-2 py-1.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
+                                  autoFocus
+                                />
+                                <div className="flex gap-2">
+                                  <button
+                                    type="submit"
+                                    disabled={savingNotifEdit}
+                                    className="inline-flex items-center gap-1 rounded bg-primary px-2 py-1 text-[11px] font-semibold text-primary-foreground"
+                                  >
+                                    <Check className="h-3 w-3" /> Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingNotifId(null);
+                                      setEditingNotifText("");
+                                    }}
+                                    className="rounded px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </form>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleMarkOneRead(n.id)}
+                                  className="w-full text-left"
+                                >
+                                  <p className={`text-sm ${n.unread ? "font-semibold text-dashboard-foreground" : "text-muted-foreground"}`}>
+                                    {n.text}
+                                  </p>
+                                </button>
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                  {n.created_at ? new Date(n.created_at).toLocaleString() : "Just now"}
+                                  {n.type === "sent" && (
+                                    <span className="ml-2 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
+                                      Sent
+                                    </span>
+                                  )}
+                                  {n.sender_name && n.type !== "sent" && (
+                                    <span className="ml-2">· {n.sender_name}</span>
+                                  )}
+                                </p>
+                              </>
+                            )}
                           </div>
-                          {isAdminViewer && (
+                          <div className="absolute right-2 top-3 flex items-center gap-0.5">
+                            {isAdminViewer && editingNotifId !== n.id && n.type !== "team_invite" && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  startEditNotif(n);
+                                }}
+                                className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                aria-label="Edit notification"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={async (e) => {
+                              onClick={(e) => {
                                 e.stopPropagation();
-                                try {
-                                  await fetchFromApi(`/notifications/${n.id}/`, { method: "DELETE" });
-                                  setNotifs(notifs.filter((notif) => notif.id !== n.id));
-                                } catch (err: unknown) {
-                                  toast.error(err instanceof Error ? err.message : "Failed to delete notification");
-                                }
+                                handleDeleteNotif(n.id);
                               }}
-                              className="absolute right-3 top-4 hidden h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive group-hover:flex transition"
+                              className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                               aria-label="Delete notification"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
-                          )}
+                          </div>
                         </div>
                         {n.type === 'team_invite' && n.unread && (
                           <div className="flex gap-2 pl-5 mt-1" onClick={(e) => e.stopPropagation()}>
