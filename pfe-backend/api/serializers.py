@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from django.contrib.auth.models import User
 from .models import Filiere, Team, Topic, Submission, Defense, Department, Announcement, AcademicYear, Message, UserProfile, Notification, Milestone, WhitelistedUser
+from .academic_stats import filiere_stats, department_stats
 
 
 def _norm_author_name(name: str) -> str:
@@ -30,9 +31,26 @@ def _lookup_author_role(name: str) -> str:
 
 
 class FiliereSerializer(serializers.ModelSerializer):
+    teacherCount = serializers.SerializerMethodField()
+    teamCount = serializers.SerializerMethodField()
+    topicCount = serializers.SerializerMethodField()
+    topicsApproved = serializers.SerializerMethodField()
+
     class Meta:
         model = Filiere
         fields = '__all__'
+
+    def get_teacherCount(self, obj):
+        return filiere_stats(obj.name)['teacherCount']
+
+    def get_teamCount(self, obj):
+        return filiere_stats(obj.name)['teamCount']
+
+    def get_topicCount(self, obj):
+        return filiere_stats(obj.name)['topicCount']
+
+    def get_topicsApproved(self, obj):
+        return filiere_stats(obj.name)['topicsApproved']
 
 class TeamSerializer(serializers.ModelSerializer):
     class Meta:
@@ -65,9 +83,22 @@ class DefenseSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 class DepartmentSerializer(serializers.ModelSerializer):
+    filiereCount = serializers.SerializerMethodField()
+    teamCount = serializers.SerializerMethodField()
+    encadrantCount = serializers.SerializerMethodField()
+
     class Meta:
         model = Department
         fields = '__all__'
+
+    def get_filiereCount(self, obj):
+        return department_stats(obj.name)['filiereCount']
+
+    def get_teamCount(self, obj):
+        return department_stats(obj.name)['teamCount']
+
+    def get_encadrantCount(self, obj):
+        return department_stats(obj.name)['encadrantCount']
 
 class AnnouncementSerializer(serializers.ModelSerializer):
     author_role = serializers.SerializerMethodField()

@@ -19,17 +19,16 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { ConfirmDialog, Field, inputCls, Modal, SubmitBtn } from "@/components/pfe/Modal";
 import { fetchFromApi, asApiList } from "@/api";
-import { isAdminRole, isTeacherRole, isStudentRole } from "@/lib/roles";
-
-import { AcademicWorkflow } from "@/components/pfe/AcademicWorkflow";
-import { DashboardLayout } from "@/components/pfe/DashboardLayout";
-
-import { useUser } from "@/context/UserContext";
+import { isAdminRole, isTeacherRole, isStudentRole, hasChefFiliere, hasChefDepartement } from "@/lib/roles";
 import {
   canSeeAnnouncement,
+  getViewerScopeTeams,
   normalizeAudience,
   sortAnnouncementsByDateThenId,
 } from "@/lib/announcementVisibility";
+import { AcademicWorkflow } from "@/components/pfe/AcademicWorkflow";
+import { DashboardLayout } from "@/components/pfe/DashboardLayout";
+import { useUser } from "@/context/UserContext";
 
 const initialStats = [
   { label: "Departments", value: "0", icon: Building2, tone: "text-chart-3", bg: "bg-chart-3/15" },
@@ -83,6 +82,8 @@ export default function DashboardPage() {
 
   const isAdmin = isAdminRole(profile?.role);
   const isEncadrant = isTeacherRole(profile?.role);
+  const isChefFiliere = hasChefFiliere(profile?.responsibilities);
+  const isChefDept = hasChefDepartement(profile?.responsibilities);
   const isStudent = profile ? isStudentRole(profile.role) : false;
 
   const [stats, setStats] = useState(initialStats);
@@ -312,14 +313,20 @@ export default function DashboardPage() {
         ]);
         setTeams(tms.slice(0, 2));
       } else if (isEncadrant) {
-        const myDefs = defs.filter((d: any) => mySupervisedTeams.some((team: any) => team.name === d.team));
+        const scopeTeams = getViewerScopeTeams(tms, mySupervisedTeams, {
+          isAdmin: false,
+          isChefFiliere,
+          isChefDept,
+          isTeacher: true,
+        });
+        const myDefs = defs.filter((d: any) => scopeTeams.some((team: any) => team.name === d.team));
         setStats([
-          { label: "My Teams", value: mySupervisedTeams.length.toString(), icon: Users, tone: "text-chart-3", bg: "bg-chart-3/15" },
+          { label: "My Teams", value: scopeTeams.length.toString(), icon: Users, tone: "text-chart-3", bg: "bg-chart-3/15" },
           { label: "My Topics", value: tops.filter((t: any) => t.proposer === profile.name).length.toString(), icon: BookOpen, tone: "text-chart-4", bg: "bg-chart-4/15" },
           { label: "Teams' Defenses", value: myDefs.length.toString(), icon: Shield, tone: "text-warning", bg: "bg-warning/15" },
           { label: "Total Topics", value: tops.length.toString(), icon: FileText, tone: "text-success", bg: "bg-success/15" },
         ]);
-        setTeams(mySupervisedTeams);
+        setTeams(scopeTeams.slice(0, 2));
       } else {
         const myTeam = tms.find((t: any) => t.members?.includes(profile.name)) || null;
         myEncadrant = myTeam?.supervisor || myTeam?.encadrant || "";
@@ -366,12 +373,20 @@ export default function DashboardPage() {
       }
 
       // Topic Overview — scoped to encadrant's teams, or global for admin
+      const scopeTeamsForOverview = isEncadrant
+        ? getViewerScopeTeams(tms, mySupervisedTeams, {
+            isAdmin: false,
+            isChefFiliere,
+            isChefDept,
+            isTeacher: true,
+          })
+        : tms;
       const overviewTops = isEncadrant
-        ? tops.filter((t: any) => mySupervisedTeams.some((st: any) => st.name === (t.assignedTeam || t.team)))
+        ? tops.filter((t: any) => scopeTeamsForOverview.some((st: any) => st.name === (t.assignedTeam || t.team)))
         : tops;
-      const overviewTms = isEncadrant ? mySupervisedTeams : tms;
+      const overviewTms = isEncadrant ? scopeTeamsForOverview : tms;
       const overviewDefs = isEncadrant
-        ? defs.filter((d: any) => mySupervisedTeams.some((st: any) => st.name === d.team))
+        ? defs.filter((d: any) => scopeTeamsForOverview.some((st: any) => st.name === d.team))
         : defs;
 
       const totalTops = overviewTops.length || 1;
@@ -395,13 +410,25 @@ export default function DashboardPage() {
         audience: normalizeAudience(a.audience ?? a.audience_display ?? ""),
       }));
 
+      const annScopeTeams = isEncadrant
+        ? getViewerScopeTeams(tms, mySupervisedTeams, {
+            isAdmin: false,
+            isChefFiliere,
+            isChefDept,
+            isTeacher: true,
+          })
+        : [];
+
       const annCtx = {
         isAdmin,
         isStudent,
         isEncadrant,
+        isChefFiliere,
+        isChefDept,
         userName: profile?.name || "",
         myTeam: myTeamForStudent,
         supervisedTeams: mySupervisedTeams,
+        scopeTeams: annScopeTeams,
         allTeams: tms,
       };
 
@@ -418,7 +445,7 @@ export default function DashboardPage() {
         setActiveYearLabel(activeYear.label);
       }
     });
-  }, [isAdmin, isEncadrant, isStudent, profile?.name, profile?.dept, profile?.filiere]);
+  }, [isAdmin, isEncadrant, isStudent, isChefFiliere, isChefDept, profile?.name, profile?.dept, profile?.filiere]);
 
   if (!profile) return null;
 
@@ -844,15 +871,7 @@ function Widget({
   );
 }
 
-function Announcement({ title, body, time, audience, author }: { title: string; body: string; time: string; audience?: string; author?: string }) {
-  const AC: Record<string, { bg: string; text: string }> = {
-    "All Users": { bg: "bg-chart-3/15", text: "text-chart-3" },
-    Students: { bg: "bg-chart-4/15", text: "text-chart-4" },
-    Teachers: { bg: "bg-success/15", text: "text-success" },
-    Admins: { bg: "bg-warning/15", text: "text-warning" },
-  };
-  const cfg = audience ? (AC[audience] ?? { bg: "bg-surface", text: "text-muted-foreground" }) : null;
-
+function Announcement({ title, body, time, author }: { title: string; body: string; time: string; audience?: string; author?: string }) {
   return (
     <article className="rounded-lg bg-surface p-3">
       <div className="flex gap-3">
@@ -860,7 +879,6 @@ function Announcement({ title, body, time, audience, author }: { title: string; 
         <div className="flex-1">
           <div className="mb-1 flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold">{title}</h3>
-            {cfg && <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${cfg.bg} ${cfg.text}`}>{audience}</span>}
           </div>
           <p className="text-sm text-muted-foreground">{body}</p>
           <p className="mt-1.5 text-xs text-muted-foreground flex flex-wrap items-center gap-2">

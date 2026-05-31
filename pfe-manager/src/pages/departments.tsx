@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { fetchFromApi, asApiList } from "@/api";
 import { Building2, BookOpen, ChevronRight, FileText, Users, Pencil, Trash2 } from "lucide-react";
 import type React from "react";
@@ -6,7 +6,14 @@ import { toast } from "sonner";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
 import { ConfirmDialog, Field, inputCls, Modal, SubmitBtn } from "@/components/pfe/Modal";
 import { useUser } from "@/context/UserContext";
-import { isAdminRole, isTeacherRole } from "@/lib/roles";
+import {
+  approvedTopicCount,
+  loadAcademicSnapshot,
+  notifyAcademicDataUpdated,
+  PFE_DATA_UPDATED_EVENT,
+  type AcademicSnapshot,
+} from "@/lib/academicStats";
+import { hasChefDepartement, isAdminRole, isTeacherRole } from "@/lib/roles";
 
 type Dept = {
   id: number;
@@ -15,6 +22,9 @@ type Dept = {
   filieres?: number;
   teams?: number;
   teachers?: number;
+  filiereCount?: number;
+  teamCount?: number;
+  encadrantCount?: number;
   accentBorder?: string;
   accentBg?: string;
   iconColor?: string;
@@ -34,6 +44,7 @@ function deptAccent(dept: Dept, index: number) {
 function isTeacherUser(u: { role?: string }) {
   return isTeacherRole(u.role);
 }
+
 const ACCENTS = [
   { accentBorder: "border-chart-3/30", accentBg: "bg-chart-3/5", iconColor: "text-chart-3", iconBg: "bg-chart-3/15" },
   { accentBorder: "border-chart-4/30", accentBg: "bg-chart-4/5", iconColor: "text-chart-4", iconBg: "bg-chart-4/15" },
@@ -51,38 +62,66 @@ const statAccents = [
 export default function DepartmentsPage() {
   const { profile } = useUser();
   const isAdmin = isAdminRole(profile?.role);
+  const isChefDept = hasChefDepartement(profile?.responsibilities);
+  const canEditDepartment = isAdmin || isChefDept;
+  const canAddDepartment = isAdmin;
+  const canDeleteDepartment = isAdmin;
   const [departments, setDepartments] = useState<Dept[]>([]);
-  const [allFilieres, setAllFilieres] = useState<any[]>([]);
-  const [allTeams, setAllTeams] = useState<any[]>([]);
-  const [allUsers, setAllUsers] = useState<any[]>([]);
-  const [allTopics, setAllTopics] = useState<any[]>([]);
+  const [snapshot, setSnapshot] = useState<AcademicSnapshot>({
+    filieres: [],
+    teams: [],
+    topics: [],
+    users: [],
+  });
   const [detail, setDetail] = useState<Dept | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [editDept, setEditDept] = useState<Dept | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Dept | null>(null);
   const [form, setForm] = useState({ name: "", head: "", desc: "" });
 
-  useEffect(() => {
-    fetchFromApi("/departments/")
-      .then((d) => setDepartments(asApiList<Dept>(d)))
-      .catch(() => toast.error("Failed to fetch departments"));
-    fetchFromApi("/filieres/").then((d) => setAllFilieres(asApiList(d))).catch(() => {});
-    fetchFromApi("/teams/").then((d) => setAllTeams(asApiList(d))).catch(() => {});
-    fetchFromApi("/auth/users/").then((d) => setAllUsers(asApiList(d))).catch(() => {});
-    fetchFromApi("/topics/").then((d) => setAllTopics(asApiList(d))).catch(() => {});
+  const loadData = useCallback(async () => {
+    try {
+      const [deptData, academic] = await Promise.all([
+        fetchFromApi("/departments/").then((d) => asApiList<Dept>(d)),
+        loadAcademicSnapshot(),
+      ]);
+      setDepartments(deptData);
+      setSnapshot(academic);
+    } catch {
+      toast.error("Failed to fetch departments");
+    }
   }, []);
 
-  const normStr = (s: string) => (s || "").normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  useEffect(() => {
+    loadData();
+    const onUpdate = () => {
+      loadData();
+    };
+    window.addEventListener(PFE_DATA_UPDATED_EVENT, onUpdate);
+    window.addEventListener("focus", onUpdate);
+    return () => {
+      window.removeEventListener(PFE_DATA_UPDATED_EVENT, onUpdate);
+      window.removeEventListener("focus", onUpdate);
+    };
+  }, [loadData]);
 
-  const totalFilieres = allFilieres.length;
-  const totalTeachers = allUsers.filter(isTeacherUser).length;
-  const activeTopicsCount = allTopics.filter(t => t.status === "Approved" || t.status === "Accepted").length;
+  const totalFilieres = snapshot.filieres.length;
+  const totalTeachers = snapshot.users.filter((u) => u.is_active !== false && isTeacherUser(u)).length;
+  const activeTopicsCount = approvedTopicCount(snapshot.topics);
   const totals = {
     Departments: departments.length,
     "Filières": totalFilieres,
     Teachers: totalTeachers,
-    "Active Topics": activeTopicsCount
+    "Active Topics": activeTopicsCount,
   };
+
+  function deptStats(dept: Dept) {
+    return {
+      dFils: dept.filiereCount ?? 0,
+      dTeams: dept.teamCount ?? 0,
+      dTeachers: dept.encadrantCount ?? 0,
+    };
+  }
 
   function openAdd() { setForm({ name: "", head: "", desc: "" }); setAddOpen(true); }
   function openEdit(d: Dept) {
@@ -101,6 +140,7 @@ export default function DepartmentsPage() {
       setDepartments(p => [...p, newDept]);
       toast.success(`Department "${form.name}" added`);
       setAddOpen(false); setForm({ name: "", head: "", desc: "" });
+      notifyAcademicDataUpdated();
     } catch (err) { toast.error("Failed to add department"); }
   }
 
@@ -115,6 +155,7 @@ export default function DepartmentsPage() {
       setDepartments(p => p.map(d => d.id === editDept.id ? updated : d));
       toast.success("Department updated");
       setEditDept(null);
+      notifyAcademicDataUpdated();
     } catch (err) { toast.error("Failed to update department"); }
   }
 
@@ -125,6 +166,7 @@ export default function DepartmentsPage() {
       setDepartments(p => p.filter(d => d.id !== deleteTarget.id));
       toast.success(`Department "${deleteTarget.name}" deleted`);
       setDeleteTarget(null);
+      notifyAcademicDataUpdated();
     } catch (err) { toast.error("Failed to delete department"); }
   }
 
@@ -136,7 +178,7 @@ export default function DepartmentsPage() {
 
   return (
     <DashboardLayout activePage="departments">
-      <PageTitle title="Departments" subtitle="Manage academic departments and their programs" actionLabel={isAdmin ? "Add Department" : undefined} onAction={isAdmin ? openAdd : undefined} />
+      <PageTitle title="Departments" subtitle="Manage academic departments and their programs" actionLabel={canAddDepartment ? "Add Department" : undefined} onAction={canAddDepartment ? openAdd : undefined} />
 
       <section className="mb-7 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Department stats">
         {statAccents.map(s => (
@@ -164,15 +206,11 @@ export default function DepartmentsPage() {
             </div>
             <div className="grid grid-cols-3 divide-x divide-border/40 rounded-lg bg-surface/50 py-3">
               {(() => {
-                const dFils = allFilieres.filter(f => normStr(f.department) === normStr(dept.name));
-                const dTeams = allTeams.filter(t => dFils.some(f => normStr(f.name) === normStr(t.filiere)));
-                const dTeachers = allUsers.filter(
-                  (u) => isTeacherUser(u) && normStr(u.department) === normStr(dept.name)
-                );
+                const { dFils, dTeams, dTeachers } = deptStats(dept);
                 return (<>
-                  <div className="text-center"><p className="text-lg font-bold">{dFils.length}</p><p className="text-xs text-muted-foreground">Filières</p></div>
-                  <div className="text-center"><p className="text-lg font-bold">{dTeams.length}</p><p className="text-xs text-muted-foreground">Teams</p></div>
-                  <div className="text-center"><p className="text-lg font-bold">{dTeachers.length}</p><p className="text-xs text-muted-foreground">Encadrants</p></div>
+                  <div className="text-center"><p className="text-lg font-bold">{dFils}</p><p className="text-xs text-muted-foreground">Filières</p></div>
+                  <div className="text-center"><p className="text-lg font-bold">{dTeams}</p><p className="text-xs text-muted-foreground">Teams</p></div>
+                  <div className="text-center"><p className="text-lg font-bold">{dTeachers}</p><p className="text-xs text-muted-foreground">Encadrants</p></div>
                 </>);
               })()}
             </div>
@@ -180,10 +218,14 @@ export default function DepartmentsPage() {
               <button className="flex flex-1 items-center justify-between rounded-lg border border-border/50 px-3 py-2 text-sm text-muted-foreground transition hover:bg-surface hover:text-foreground" type="button" onClick={() => setDetail(dept)}>
                 <span>View details</span><ChevronRight className="h-4 w-4" />
               </button>
-              {isAdmin && (
+              {(canEditDepartment || canDeleteDepartment) && (
                 <>
-                  <button type="button" onClick={() => openEdit(dept)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/50 text-muted-foreground transition hover:bg-chart-3/15 hover:text-chart-3" aria-label="Edit"><Pencil className="h-4 w-4" /></button>
-                  <button type="button" onClick={() => setDeleteTarget(dept)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/50 text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive" aria-label="Delete"><Trash2 className="h-4 w-4" /></button>
+                  {canEditDepartment && (
+                    <button type="button" onClick={() => openEdit(dept)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/50 text-muted-foreground transition hover:bg-chart-3/15 hover:text-chart-3" aria-label="Edit"><Pencil className="h-4 w-4" /></button>
+                  )}
+                  {canDeleteDepartment && (
+                    <button type="button" onClick={() => setDeleteTarget(dept)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/50 text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive" aria-label="Delete"><Trash2 className="h-4 w-4" /></button>
+                  )}
                 </>
               )}
             </div>
@@ -200,12 +242,8 @@ export default function DepartmentsPage() {
             <div className="rounded-xl border border-border/60 bg-surface p-4"><p className="mb-1 text-xs text-muted-foreground">Head</p><p className="font-semibold">{detail.head || "—"}</p></div>
             <div className="grid grid-cols-3 gap-3">
               {(() => {
-                const dFils = allFilieres.filter(f => normStr(f.department) === normStr(detail.name));
-                const dTeams = allTeams.filter(t => dFils.some(f => normStr(f.name) === normStr(t.filiere)));
-                const dTeachers = allUsers.filter(
-                  (u) => isTeacherUser(u) && normStr(u.department) === normStr(detail.name)
-                );
-                return [["Filières", dFils.length],["Teams", dTeams.length],["Encadrants", dTeachers.length]].map(([l,v]) => (
+                const { dFils, dTeams, dTeachers } = deptStats(detail);
+                return [["Filières", dFils],["Teams", dTeams],["Encadrants", dTeachers]].map(([l,v]) => (
                   <div key={String(l)} className="rounded-xl border border-border/60 bg-surface p-3 text-center"><p className="text-2xl font-bold">{v}</p><p className="text-xs text-muted-foreground">{l}</p></div>
                 ));
               })()}

@@ -461,6 +461,7 @@ def build_me_payload(user) -> dict:
     annee = entry.anneeUniversitaire if entry else ''
 
     return {
+        'id': user.id,
         'name': name,
         'email': user.email,
         'phone': profile.phone if profile else '',
@@ -852,6 +853,39 @@ class ResetPasswordView(views.APIView):
         return Response({'message': 'Password reset successfully. You can now sign in.'})
 
 
+def _resolve_whitelist_location(d, entry=None):
+    """Normalize filière, filières list, and department for whitelist entries."""
+    if entry is not None and 'filiere' not in d:
+        filiere = (entry.filiere or '').strip()
+    else:
+        filiere = str(d.get('filiere') or '').strip()
+
+    if 'filieres' in d:
+        raw_filieres = d.get('filieres') or []
+        filieres = raw_filieres if isinstance(raw_filieres, list) else [raw_filieres]
+    elif filiere:
+        filieres = [filiere]
+    elif entry is not None:
+        filieres = list(entry.filieres or [])
+    else:
+        filieres = []
+
+    filieres = [str(f).strip() for f in filieres if str(f).strip()]
+    if not filiere and filieres:
+        filiere = filieres[0]
+
+    if entry is not None and 'department' not in d:
+        department = (entry.department or '').strip()
+    else:
+        department = str(d.get('department') or '').strip()
+
+    if not department and filiere:
+        department = get_department_for_filiere(filiere)
+        ensure_filiere_and_department(filiere)
+
+    return filiere, filieres, department
+
+
 class WhitelistView(views.APIView):
     """
     Admin-only endpoint to manage the whitelist of authorized users.
@@ -896,6 +930,7 @@ class WhitelistView(views.APIView):
         if WhitelistedUser.objects.filter(email=email).exists():
             return Response({'error': 'This email is already in the whitelist.'}, status=status.HTTP_400_BAD_REQUEST)
         role = d.get('role', 'Student')
+        filiere, filieres, department = _resolve_whitelist_location(d)
         entry = WhitelistedUser.objects.create(
             full_name=d.get('full_name'),
             email=email,
@@ -904,8 +939,9 @@ class WhitelistView(views.APIView):
             responsibilities=_normalize_teacher_responsibilities(
                 role, d.get('responsibilities', [])
             ),
-            filiere=d.get('filiere', ''),
-            department=d.get('department', ''),
+            filiere=filiere,
+            filieres=filieres,
+            department=department,
             is_active=d.get('is_active', True),
         )
         return Response({'message': f'{entry.full_name} added to whitelist.', 'id': entry.id}, status=status.HTTP_201_CREATED)
@@ -927,9 +963,10 @@ class WhitelistView(views.APIView):
             entry.role,
             d.get('responsibilities', entry.responsibilities),
         )
-        entry.filiere = d.get('filiere', entry.filiere)
-        entry.filieres = d.get('filieres', entry.filieres)
-        entry.department = d.get('department', entry.department)
+        filiere, filieres, department = _resolve_whitelist_location(d, entry)
+        entry.filiere = filiere
+        entry.filieres = filieres
+        entry.department = department
         entry.anneeUniversitaire = d.get('anneeUniversitaire', entry.anneeUniversitaire)
         entry.is_active = d.get('is_active', entry.is_active)
         entry.save()
@@ -1092,12 +1129,40 @@ class EncadrantStudentsView(views.APIView):
         if encadrant_name and not _require_admin_user(request.user):
             return Response({'error': 'Admin access required to query another encadrant.'}, status=status.HTTP_403_FORBIDDEN)
         if not encadrant_name:
-            # Use the logged-in user's name
             encadrant_name = request.user.first_name or request.user.username
 
-        teams = Team.objects.filter(encadrant__iexact=encadrant_name)
+        profile = getattr(request.user, 'profile', None)
+        responsibilities = profile.responsibilities if profile else []
+        is_chef_f = 'Chef_Filiere' in responsibilities
+        is_chef_d = 'Chef_Departement' in responsibilities
+
+        if is_chef_f or is_chef_d:
+            entry = get_whitelist_entry(request.user)
+            if is_chef_d and entry and entry.department:
+                from .models import Filiere
+                filieres = list(
+                    Filiere.objects.filter(department__iexact=entry.department).values_list('name', flat=True)
+                )
+                if not filieres:
+                    from .models import WhitelistedUser
+                    filieres = list(
+                        WhitelistedUser.objects.filter(department__iexact=entry.department, is_active=True)
+                        .exclude(filiere='').exclude(filiere__isnull=True)
+                        .values_list('filiere', flat=True).distinct()
+                    )
+            elif entry:
+                filieres = entry.get_filieres()
+            else:
+                filieres = []
+            q = Q(pk__in=[])
+            for f in filieres:
+                q |= Q(filiere__iexact=f)
+            teams_qs = Team.objects.filter(q).distinct() if filieres else Team.objects.none()
+        else:
+            teams_qs = Team.objects.filter(encadrant__iexact=encadrant_name)
+
         data = []
-        for t in teams:
+        for t in teams_qs:
             data.append({
                 'id': t.id,
                 'name': t.name,

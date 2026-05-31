@@ -6,24 +6,18 @@ import { toast } from "sonner";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
 import { ConfirmDialog, Field, inputCls, Modal, SubmitBtn } from "@/components/pfe/Modal";
 import { useUser } from "@/context/UserContext";
-import { isAdminRole, isTeacherRole, isStudentRole } from "@/lib/roles";
-import {
+import { canManageAnnouncement,
   announcementMatchesFiliereFilter,
   announcementMatchesTeamFilter,
   canSeeAnnouncement,
+  getViewerScopeTeams,
   normalizeAudience,
   sortAnnouncementsNewestFirst,
 } from "@/lib/announcementVisibility";
+import { canManageScoped, isAdminRole, isTeacherRole, isStudentRole, hasChefFiliere, hasChefDepartement } from "@/lib/roles";
 import { markNavSectionSeen, notifyNavBadgesUpdated } from "@/lib/navBadges";
 
 type Audience = "All Users" | "Students" | "Teachers" | "Admins" | string;
-
-const AC: Record<string, { bg: string; text: string }> = {
-  "All Users": { bg: "bg-chart-3/15", text: "text-chart-3" },
-  Students: { bg: "bg-chart-4/15", text: "text-chart-4" },
-  Teachers: { bg: "bg-success/15", text: "text-success" },
-  Admins: { bg: "bg-warning/15", text: "text-warning" },
-};
 
 /**
  * Smart time formatter:
@@ -57,7 +51,11 @@ export default function AnnouncementsPage() {
   const { profile } = useUser();
   const isAdmin = isAdminRole(profile?.role);
   const isTeacher = isTeacherRole(profile?.role);
+  const isChefFiliere = hasChefFiliere(profile?.responsibilities);
+  const isChefDept = hasChefDepartement(profile?.responsibilities);
+  const isChef = isChefFiliere || isChefDept;
   const canManageAnns = isAdmin || isTeacher;
+  const canManageScopedAnns = canManageScoped(profile?.role, profile?.responsibilities);
 
   const [anns, setAnns] = useState<any[]>([]);
   const [open, setOpen] = useState(false);
@@ -103,17 +101,30 @@ export default function AnnouncementsPage() {
     t => Array.isArray(t.members) && t.members.includes(profile?.name || "")
   );
 
-  const teacherFilieres = [...new Set(teacherOwnTeams.map((t: any) => t.filiere).filter(Boolean))];
+  const teacherFilieres = [...new Set(
+    getViewerScopeTeams(teamsList, teacherOwnTeams, {
+      isAdmin,
+      isChefFiliere,
+      isChefDept,
+      isTeacher,
+    }).map((t: any) => t.filiere).filter(Boolean)
+  )];
   const teacherHasMultiFilieres = teacherFilieres.length > 1;
+  const scopeTeams = getViewerScopeTeams(teamsList, teacherOwnTeams, {
+    isAdmin,
+    isChefFiliere,
+    isChefDept,
+    isTeacher,
+  });
   const teamsForFilter =
     isAdmin
       ? (filterFiliere === "All" ? teamsList : teamsList.filter((t) => normStr(t.filiere) === normStr(filterFiliere)))
       : isTeacher
         ? (filterFiliere === "All"
-          ? teacherOwnTeams
-          : teacherOwnTeams.filter((t: any) => normStr(t.filiere) === normStr(filterFiliere)))
+          ? scopeTeams
+          : scopeTeams.filter((t: any) => normStr(t.filiere) === normStr(filterFiliere)))
         : [];
-  const teamsForAnnMatching = isAdmin ? teamsList : teacherOwnTeams;
+  const teamsForAnnMatching = isAdmin ? teamsList : scopeTeams;
 
   function openAdd() { setForm(emptyForm(isAdmin)); setOpen(true); }
   function openEdit(a: any) { setForm({ title: a.title, body: a.body, audience: a.audience, pinned: a.pinned }); setEditA(a); }
@@ -194,9 +205,12 @@ export default function AnnouncementsPage() {
     isAdmin,
     isStudent,
     isEncadrant: isTeacher,
+    isChefFiliere,
+    isChefDept,
     userName: profile?.name || "",
     myTeam: myTeam ?? null,
     supervisedTeams: teacherOwnTeams,
+    scopeTeams,
     allTeams: teamsList,
   };
 
@@ -225,15 +239,13 @@ export default function AnnouncementsPage() {
   }, [profile, anns, isAdmin, isStudent, isTeacher, myTeam, teacherOwnTeams, teamsList]);
 
   function AnnCard({ a, isPinned }: { a: any; isPinned: boolean }) {
-    const cfg = AC[a.audience] ?? { bg: "bg-surface", text: "text-muted-foreground" };
-    const canModify = isAdmin || (isTeacher && a.author === profile?.name);
+    const canModify = canManageAnnouncement(a, visibilityCtx) || (isTeacher && a.author === profile?.name);
 
     return (
       <article className={`rounded-xl border p-5 shadow-sm ${isPinned ? "border-chart-3/30 bg-chart-3/5" : "border-border/60 bg-dashboard-card"}`}>
         <div className="mb-2 flex flex-wrap items-center gap-2">
           {isPinned && <Pin className="h-3.5 w-3.5 text-chart-3" />}
           <h3 className="font-body text-sm font-bold text-dashboard-foreground">{a.title}</h3>
-          <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${cfg.bg} ${cfg.text}`}>{a.audience}</span>
         </div>
         <p className="mb-3 text-sm text-muted-foreground">{a.body}</p>
         <div className="flex items-center justify-between">
@@ -264,7 +276,7 @@ export default function AnnouncementsPage() {
 
       {(isAdmin || isTeacher) && (
         <div className="mb-6 flex flex-wrap items-center gap-4">
-          {(isAdmin || teacherHasMultiFilieres) && (
+          {(isAdmin || isChef || teacherHasMultiFilieres) && (
             <div className="flex items-center gap-2">
               <label htmlFor="ann-filiere-filter" className="text-sm font-semibold text-dashboard-foreground">
                 Filière:

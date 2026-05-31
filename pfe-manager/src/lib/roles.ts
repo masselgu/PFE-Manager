@@ -36,6 +36,42 @@ export function hasChefDepartement(responsibilities?: string[]): boolean {
   return (responsibilities || []).includes("Chef_Departement");
 }
 
+export function normScopeName(s: string): string {
+  return (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+export function filiereInScope(filiereName: string, scopeFilieres: string[]): boolean {
+  const target = normScopeName(filiereName);
+  return scopeFilieres.some((f) => normScopeName(f) === target);
+}
+
+/** True when a user's filière(s) include the given filière name. */
+export function userInFiliere(
+  user: { filiere?: string; filieres?: string[] },
+  filiereName: string
+): boolean {
+  if (!filiereName) return true;
+  const scope = [
+    ...(user.filieres || []),
+    ...(user.filiere ? [user.filiere] : []),
+  ];
+  return filiereInScope(filiereName, scope);
+}
+
+/** Admin, Chef de Filière, or Chef de Département may approve/reject topics in scope. */
+export function isTopicValidatorRole(role?: string, responsibilities?: string[]): boolean {
+  return isAdminRole(role) || hasChefFiliere(responsibilities) || hasChefDepartement(responsibilities);
+}
+
+/** Chef de Filière or Chef de Département — scoped management on teams, topics, etc. */
+export function isScopeManager(responsibilities?: string[]): boolean {
+  return hasChefFiliere(responsibilities) || hasChefDepartement(responsibilities);
+}
+
+export function canManageScoped(role?: string, responsibilities?: string[]): boolean {
+  return isAdminRole(role) || isScopeManager(responsibilities);
+}
+
 export const RESPONSIBILITY_LABELS: Record<string, string> = {
   Chef_Filiere: "Chef de Filière",
   Chef_Departement: "Chef de Département",

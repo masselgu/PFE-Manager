@@ -26,11 +26,69 @@ export type AnnouncementVisibilityContext = {
   isAdmin: boolean;
   isStudent: boolean;
   isEncadrant: boolean;
+  isChefFiliere?: boolean;
+  isChefDept?: boolean;
   userName: string;
   myTeam: { name?: string; encadrant?: string; supervisor?: string } | null;
   supervisedTeams: { name?: string }[];
-  allTeams: { encadrant?: string; supervisor?: string }[];
+  scopeTeams?: TeamRef[];
+  allTeams: { encadrant?: string; supervisor?: string; name?: string; filiere?: string }[];
 };
+
+function announcementInTeamScope(
+  announcement: { audience?: string; author?: string },
+  scopedTeams: TeamRef[],
+  allTeams: TeamRef[]
+): boolean {
+  if (!scopedTeams.length) return false;
+
+  const aud = normalizeAudience(announcement.audience || "");
+  const authorNorm = normStr(announcement.author || "");
+  const scopedNames = new Set(scopedTeams.map((t) => normStr(t.name || "")));
+
+  if (scopedNames.has(normStr(aud))) return true;
+
+  const authorSupervisesInScope = allTeams.some(
+    (t) =>
+      scopedNames.has(normStr(t.name || "")) &&
+      normStr(t.encadrant || t.supervisor || "") === authorNorm
+  );
+
+  if (aud === "My Teams") return authorSupervisesInScope;
+  if (GLOBAL_AUDIENCES.has(aud)) return authorSupervisesInScope;
+  return false;
+}
+
+export type ScopeTeamRef = TeamRef;
+
+/** Teams visible for submissions/defenses/filters — chefs use API-scoped /teams/, encadrants use supervised teams. */
+export function getViewerScopeTeams(
+  allTeams: ScopeTeamRef[],
+  supervisedTeams: ScopeTeamRef[],
+  opts: { isAdmin: boolean; isChefFiliere: boolean; isChefDept: boolean; isTeacher: boolean }
+): ScopeTeamRef[] {
+  if (opts.isAdmin) return allTeams;
+  if (opts.isChefFiliere || opts.isChefDept) return allTeams;
+  if (opts.isTeacher) return supervisedTeams;
+  return [];
+}
+
+export function filterItemsByScopeTeams<T extends { team?: string; filiere?: string }>(
+  items: T[],
+  scopeTeams: ScopeTeamRef[],
+  filterFiliere: string,
+  filterTeam: string
+): T[] {
+  const scopeNames = scopeTeams.map((t) => normStr(t.name || ""));
+  let result = items.filter((item) => scopeNames.includes(normStr(item.team || "")));
+  if (filterFiliere !== "All") {
+    result = result.filter((item) => normStr(item.filiere || "") === normStr(filterFiliere));
+  }
+  if (filterTeam !== "All") {
+    result = result.filter((item) => normStr(item.team || "") === normStr(filterTeam));
+  }
+  return result;
+}
 
 function isAdminAuthor(announcement: { author?: string; author_role?: string }): boolean {
   const role = normStr(announcement.author_role || "");
@@ -68,6 +126,11 @@ export function canSeeAnnouncement(
   // All users can see announcements published by an admin.
   if (isAdminAuthor(announcement)) return true;
 
+  if (ctx.isChefDept || ctx.isChefFiliere) {
+    const scopeTeams = ctx.scopeTeams?.length ? ctx.scopeTeams : ctx.allTeams;
+    if (announcementInTeamScope(announcement, scopeTeams, ctx.allTeams)) return true;
+  }
+
   if (ctx.isStudent) {
     const encadrant = myEncadrantName(ctx);
     const myTeamName = normStr(ctx.myTeam?.name || "");
@@ -95,6 +158,22 @@ export function canSeeAnnouncement(
     return supervisedNames.includes(normStr(aud));
   }
 
+  return false;
+}
+
+/** Admin, author, or Chef in scope may edit/delete an announcement. */
+export function canManageAnnouncement(
+  announcement: { audience?: string; author?: string },
+  ctx: AnnouncementVisibilityContext
+): boolean {
+  if (ctx.isAdmin) return true;
+  const authorNorm = normStr(announcement.author || "");
+  const userNorm = normStr(ctx.userName);
+  if (authorNorm && authorNorm === userNorm) return true;
+  if (ctx.isChefDept || ctx.isChefFiliere) {
+    const scopeTeams = ctx.scopeTeams?.length ? ctx.scopeTeams : ctx.allTeams;
+    return announcementInTeamScope(announcement, scopeTeams, ctx.allTeams);
+  }
   return false;
 }
 

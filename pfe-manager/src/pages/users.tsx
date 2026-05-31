@@ -11,6 +11,7 @@ import { fetchFromApi, asApiList } from "@/api";
 import { useUser } from "@/context/UserContext";
 import { matchesUserSearchQuery, normSearch } from "@/lib/searchMatch";
 import { isAdminRole, isTeacherRole, displayResponsibilities } from "@/lib/roles";
+import { notifyAcademicDataUpdated } from "@/lib/academicStats";
 import type React from "react";
 
 type WhitelistEntry = {
@@ -238,20 +239,28 @@ export default function UsersPage() {
       if (editId !== null) {
         await fetchFromApi(`/auth/whitelist/${editId}/`, {
           method: "PUT",
-          body: JSON.stringify(form),
+          body: JSON.stringify({
+            ...form,
+            filieres: form.filiere ? [form.filiere] : [],
+          }),
         });
         setEntries((prev) => prev.map((e) => (e.id === editId ? { ...e, ...form, is_active: e.is_active } : e)));
         toast.success(`${form.full_name} updated successfully.`);
       } else {
         await fetchFromApi("/auth/whitelist/", {
           method: "POST",
-          body: JSON.stringify({ ...form, is_active: true }),
+          body: JSON.stringify({
+            ...form,
+            is_active: true,
+            filieres: form.filiere ? [form.filiere] : [],
+          }),
         });
         await fetchEntries();
         toast.success(`${form.full_name} added to whitelist.`);
         setActiveTab(form.role as UserTab);
       }
       setShowModal(false);
+      notifyAcademicDataUpdated();
     } catch (err: any) {
       toast.error(err.message || "Save failed.");
     } finally {
@@ -265,6 +274,7 @@ export default function UsersPage() {
       await fetchFromApi(`/auth/whitelist/${entry.id}/`, { method: "DELETE" });
       setEntries((prev) => prev.filter((e) => e.id !== entry.id));
       toast.success(`${entry.full_name} removed from whitelist.`);
+      notifyAcademicDataUpdated();
     } catch (err: any) {
       toast.error(err.message || "Delete failed.");
     }
@@ -280,6 +290,7 @@ export default function UsersPage() {
         prev.map((e) => (e.id === entry.id ? { ...e, is_active: !e.is_active } : e))
       );
       toast.success(`${entry.full_name} is now ${!entry.is_active ? "active" : "deactivated"}.`);
+      notifyAcademicDataUpdated();
     } catch (err: any) {
       toast.error(err.message || "Update failed.");
     }

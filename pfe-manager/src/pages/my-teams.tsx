@@ -1,10 +1,12 @@
 import { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { fetchFromApi } from "@/api";
-import { FileText, GraduationCap, Users, BookOpen, CheckCircle2, Clock } from "lucide-react";
+import { FileText, GraduationCap, Users, BookOpen, CheckCircle2, Clock, Pencil } from "lucide-react";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
 import { UserProfileModal } from "@/components/pfe/UserProfileModal";
 import { useUser } from "@/context/UserContext";
 import { loadUserDirectory, resolveUserProfile, type DirectoryUser } from "@/lib/userDirectory";
+import { canManageScoped } from "@/lib/roles";
 import { toast } from "sonner";
 
 type Team = {
@@ -26,6 +28,8 @@ const STATUS_COLORS: Record<string, { bg: string; text: string }> = {
 
 export default function MyTeamsPage() {
   const { profile } = useUser();
+  const navigate = useNavigate();
+  const canManageTeams = canManageScoped(profile?.role, profile?.responsibilities);
   const [teams, setTeams] = useState<Team[]>([]);
   const [loading, setLoading] = useState(true);
   const [userDirectory, setUserDirectory] = useState<DirectoryUser[]>([]);
@@ -66,7 +70,11 @@ export default function MyTeamsPage() {
     <DashboardLayout activePage="my-teams">
       <PageTitle
         title="My Teams"
-        subtitle={`Teams under your supervision — ${profile?.name ?? ""}`}
+        subtitle={canManageTeams
+          ? `Teams in your scope — assign encadrants and manage from Teams`
+          : `Teams under your supervision — ${profile?.name ?? ""}`}
+        actionLabel={canManageTeams ? "Open Teams" : undefined}
+        onAction={canManageTeams ? () => navigate("/teams") : undefined}
       />
 
       <section className="mb-7 grid gap-3 grid-cols-2 xl:grid-cols-5">
@@ -152,6 +160,15 @@ export default function MyTeamsPage() {
                     <span className="text-sm italic text-muted-foreground">No topic assigned</span>
                   )}
                 </div>
+                {canManageTeams && (
+                  <button
+                    type="button"
+                    onClick={() => navigate("/teams")}
+                    className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-lg border border-border/50 py-1.5 text-xs text-muted-foreground hover:bg-chart-3/15 hover:text-chart-3 transition"
+                  >
+                    <Pencil className="h-3.5 w-3.5" /> Manage team
+                  </button>
+                )}
               </article>
             );
           })}

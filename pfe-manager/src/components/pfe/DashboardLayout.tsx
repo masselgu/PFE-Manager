@@ -41,9 +41,9 @@ import {
   resolveViewerFilieres,
   type DirectoryUser,
 } from "@/lib/userDirectory";
-import { canSeeAnnouncement, normalizeAudience, sortAnnouncementsNewestFirst } from "@/lib/announcementVisibility";
+import { canSeeAnnouncement, filterItemsByScopeTeams, getViewerScopeTeams, normalizeAudience, sortAnnouncementsNewestFirst } from "@/lib/announcementVisibility";
 import { matchesUserSearchQuery } from "@/lib/searchMatch";
-import { isAdminRole, isTeacherRole, isEncadrantRole } from "@/lib/roles";
+import { isAdminRole, isTeacherRole, isEncadrantRole, hasChefFiliere, hasChefDepartement } from "@/lib/roles";
 import {
   countUnseenItems,
   getLastSeenId,
@@ -129,10 +129,10 @@ function getAllowedKeys(role: string, responsibilities: string[]): string[] {
       "messages",
     ];
     if (isChefFiliere) {
-      keys.push("filieres", "teams", "topics", "submissions", "defenses");
+      keys.push("filieres", "teams");
     }
     if (isChefDept) {
-      keys.push("departments", "filieres", "analytics", "academic-year");
+      keys.push("departments", "filieres", "teams");
     }
     return [...new Set(keys)];
   }
@@ -207,9 +207,12 @@ export function DashboardLayout({
     if (!isAuthenticated || !profile) return;
 
     const role = profile.role || "Student";
+    const responsibilities = profile.responsibilities || [];
     const isAdmin = isAdminRole(role);
     const isEncadrant = isEncadrantRole(role);
     const isStudent = isStudentRole(role) || (!isAdmin && !isEncadrant);
+    const isChefFiliere = hasChefFiliere(responsibilities);
+    const isChefDept = hasChefDepartement(responsibilities);
     const userName = profile.name || "";
 
     Promise.all([
@@ -236,13 +239,23 @@ export function DashboardLayout({
 
       const normStrLocal = (s: string) => (s || "").normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
+      const scopeTeams = getViewerScopeTeams(teams, supervisedTeams, {
+        isAdmin,
+        isChefFiliere,
+        isChefDept,
+        isTeacher: isEncadrant,
+      });
+
       const annCtx = {
         isAdmin,
         isStudent,
         isEncadrant,
+        isChefFiliere,
+        isChefDept,
         userName,
         myTeam,
         supervisedTeams,
+        scopeTeams,
         allTeams: teams,
       };
 
@@ -258,8 +271,7 @@ export function DashboardLayout({
       const visibleDefs = (() => {
         if (isAdmin) return defs;
         if (isEncadrant) {
-          const myTeamNames = supervisedTeams.map((t: any) => normStrLocal(t.name));
-          return defs.filter((d: any) => myTeamNames.includes(normStrLocal(d.team)));
+          return filterItemsByScopeTeams(defs, scopeTeams, "All", "All");
         }
         return myTeam ? defs.filter((d: any) => normStrLocal(d.team) === normStrLocal(myTeam.name)) : [];
       })();
@@ -267,8 +279,7 @@ export function DashboardLayout({
       const visibleSubs = (() => {
         if (isAdmin) return subs;
         if (isEncadrant) {
-          const myTeamNames = supervisedTeams.map((t: any) => normStrLocal(t.name));
-          return subs.filter((s: any) => myTeamNames.includes(normStrLocal(s.team)));
+          return filterItemsByScopeTeams(subs, scopeTeams, "All", "All");
         }
         return myTeam ? subs.filter((s: any) => normStrLocal(s.team) === normStrLocal(myTeam.name)) : [];
       })();
@@ -353,6 +364,11 @@ export function DashboardLayout({
   const notifRef = useRef<HTMLDivElement>(null);
   const isAdminViewer = isAdminRole(profile?.role);
 
+  function canDeleteNotif(n: { type?: string; sender?: number | null }) {
+    if (!isAdminViewer || !profile?.id || n.type === "team_invite") return false;
+    return n.sender === profile.id;
+  }
+
   const fetchNotifs = React.useCallback(() => {
     if (!isAuthenticated) return;
     fetchFromApi("/notifications/")
@@ -430,6 +446,8 @@ export function DashboardLayout({
   }
 
   async function handleDeleteNotif(id: number) {
+    const target = notifs.find((n) => n.id === id);
+    if (!target || !canDeleteNotif(target)) return;
     try {
       await fetchFromApi(`/notifications/${id}/`, { method: "DELETE" });
       setNotifs((prev) => prev.filter((n) => n.id !== id));
@@ -957,6 +975,7 @@ export function DashboardLayout({
                                 <Pencil className="h-3.5 w-3.5" />
                               </button>
                             )}
+                            {canDeleteNotif(n) && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -968,6 +987,7 @@ export function DashboardLayout({
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
+                            )}
                           </div>
                         </div>
                         {n.type === 'team_invite' && n.unread && (

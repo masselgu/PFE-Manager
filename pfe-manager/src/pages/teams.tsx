@@ -8,8 +8,9 @@ import { ConfirmDialog, Field, inputCls, Modal, SubmitBtn } from "@/components/p
 import { UserProfileModal } from "@/components/pfe/UserProfileModal";
 import { useUser } from "@/context/UserContext";
 import { matchesUserSearchQuery } from "@/lib/searchMatch";
-import { isAdminRole, isTeacherRole } from "@/lib/roles";
+import { canManageScoped, filiereInScope, isAdminRole, isTeacherRole, userInFiliere } from "@/lib/roles";
 import { loadUserDirectory, resolveUserProfile, type DirectoryUser } from "@/lib/userDirectory";
+import { notifyAcademicDataUpdated } from "@/lib/academicStats";
 
 type TeamStatus = "Forming" | "Active" | "Submitted" | "Defended";
 const SC: Record<TeamStatus, { label: string; bg: string; text: string }> = {
@@ -63,6 +64,15 @@ export default function TeamsPage() {
   const isAdmin = isAdminRole(profile?.role);
   const isEncadrant = isTeacherRole(profile?.role);
   const isStudent = !isAdmin && !isEncadrant;
+  const canManageTeams = canManageScoped(profile?.role, profile?.responsibilities);
+  const useAdminTeamForm = canManageTeams;
+
+  const canManageTeam = (team: Team) => {
+    if (isAdmin) return true;
+    if (!canManageTeams) return false;
+    const scope = filieres.length > 0 ? filieres : (profile?.filieres || (profile?.filiere ? [profile.filiere] : []));
+    return filiereInScope(team.filiere, scope);
+  };
 
   const safeTeams = Array.isArray(teams) ? teams : [];
   const filteredTeams =
@@ -187,7 +197,17 @@ export default function TeamsPage() {
     setOpen(true);
   }
   function openEdit(t: Team) { setTName(t.name); setTFiliere(t.filiere); setTAdminMembers(t.members || []); setTStatus(t.status); setTInvitedEmails([]); setUserSearch(""); setEditT(t); }
-  function openAssign(t: Team) { setAssignTarget(t); setAssignEncadrant(t.encadrant || ""); }
+  function openAssign(t: Team) {
+    const eligible = encadrants.filter((e) => userInFiliere(e, t.filiere));
+    const current =
+      t.encadrant && eligible.some((e) => e.name === t.encadrant) ? t.encadrant : "";
+    setAssignTarget(t);
+    setAssignEncadrant(current);
+  }
+
+  const assignableEncadrants = assignTarget
+    ? encadrants.filter((e) => userInFiliere(e, assignTarget.filiere))
+    : [];
 
   async function handleAssignEncadrant(e: React.FormEvent) {
     e.preventDefault();
@@ -200,6 +220,7 @@ export default function TeamsPage() {
       setTeams(p => p.map(t => t.id === assignTarget.id ? { ...t, encadrant: assignEncadrant } : t));
       toast.success(assignEncadrant ? `Encadrant "${assignEncadrant}" assigned` : "Encadrant removed");
       setAssignTarget(null);
+      notifyAcademicDataUpdated();
     } catch (err: any) {
       toast.error(err.message || "Failed to assign encadrant");
     }
@@ -213,7 +234,7 @@ export default function TeamsPage() {
     }
     try {
       const body: any = { name: tName, filiere: tFiliere, status: tStatus, topic: "" };
-      if (isAdmin) {
+      if (useAdminTeamForm) {
         // Admin: direct member assignment, no invitations
         const memberList = tAdminMembers;
         // Frontend conflict check — catch duplicates before hitting API
@@ -233,8 +254,9 @@ export default function TeamsPage() {
         body: JSON.stringify(body)
       });
       setTeams(p => [...p, newTeam]);
-      toast.success(isAdmin ? `Team "${tName}" created` : `Team "${tName}" created and invitations sent`);
+      toast.success(useAdminTeamForm ? `Team "${tName}" created` : `Team "${tName}" created and invitations sent`);
       setOpen(false);
+      notifyAcademicDataUpdated();
     } catch (err: any) { toast.error(err.message || "Failed to add team"); }
   }
 
@@ -245,8 +267,8 @@ export default function TeamsPage() {
       toast.error(`Team name "${tName}" already exists.`);
       return;
     }
-    const m = isAdmin ? tAdminMembers : editT.members;
-    const s = isAdmin ? tStatus : editT.status;
+    const m = useAdminTeamForm && editT && canManageTeam(editT) ? tAdminMembers : editT.members;
+    const s = useAdminTeamForm && editT && canManageTeam(editT) ? tStatus : editT.status;
     // Frontend conflict check — exclude current team from check
     const conflicts = m.filter(name =>
       teams.some(t => t.id !== editT.id && Array.isArray(t.members) && t.members.includes(name))
@@ -269,6 +291,7 @@ export default function TeamsPage() {
       setTeams(p => p.map(t => t.id === editT.id ? updated : t));
       toast.success(tInvitedEmails.length > 0 ? "Team updated and invitations sent" : "Team updated");
       setEditT(null);
+      notifyAcademicDataUpdated();
     } catch (err: any) { toast.error(err.message || "Failed to update team"); }
   }
 
@@ -279,6 +302,7 @@ export default function TeamsPage() {
       setTeams(p => p.filter(t => t.id !== deleteTarget.id));
       toast.success(`Team "${deleteTarget.name}" deleted`);
       setDeleteTarget(null);
+      notifyAcademicDataUpdated();
     } catch (err) { toast.error("Failed to delete team"); }
   }
 
@@ -301,7 +325,7 @@ export default function TeamsPage() {
   const userInTeam = safeTeams.some(t => t && Array.isArray(t.members) && t.members.includes(profile?.name || ""));
   const myTeam = safeTeams.find(t => t && Array.isArray(t.members) && t.members.includes(profile?.name || ""));
   const myFiliere = myTeam?.filiere;
-  const canAddTeam = isAdmin || !userInTeam;
+  const canAddTeam = canManageTeams || (!isEncadrant && !userInTeam);
   const inviteFiliere = tFiliere || myFiliere || profile?.filiere || "";
 
   const isUserAvailable = (u: any) => !safeTeams.some(t => t && Array.isArray(t.members) && (t.members.includes(u.name) || t.members.includes(u.username) || t.members.includes(u.email)));
@@ -447,8 +471,8 @@ export default function TeamsPage() {
 
   const AddFormFields = (<>
     <Field label="Team Name" id="t-name"><input id="t-name" className={inputCls} value={tName} onChange={e => setTName(e.target.value)} required /></Field>
-    <Field label="Filière" id="t-fil"><select id="t-fil" className={inputCls} value={tFiliere} onChange={e => setTFiliere(e.target.value)} disabled={!isAdmin && !!myFiliere}>{(!isAdmin && myFiliere) ? <option value={myFiliere}>{myFiliere}</option> : filieres.map(f => <option key={f} value={f}>{f}</option>)}</select></Field>
-    {isAdmin ? (
+    <Field label="Filière" id="t-fil"><select id="t-fil" className={inputCls} value={tFiliere} onChange={e => setTFiliere(e.target.value)} disabled={!useAdminTeamForm && !!myFiliere}>{(!useAdminTeamForm && myFiliere) ? <option value={myFiliere}>{myFiliere}</option> : filieres.map(f => <option key={f} value={f}>{f}</option>)}</select></Field>
+    {useAdminTeamForm ? (
       <Field label="Members" id="t-members-add">{AdminMembersWidget}</Field>
     ) : (
       <Field label="Invite Users" id="t-users">{InviteUsersWidget}</Field>
@@ -458,13 +482,13 @@ export default function TeamsPage() {
 
   const EditFormFields = (<>
     <Field label="Team Name" id="t-name-edit"><input id="t-name-edit" className={inputCls} value={tName} onChange={e => setTName(e.target.value)} required /></Field>
-    <Field label="Filière" id="t-fil-edit"><select id="t-fil-edit" className={inputCls} value={tFiliere} onChange={e => setTFiliere(e.target.value)} disabled={!isAdmin && !!myFiliere}>{(!isAdmin && myFiliere) ? <option value={myFiliere}>{myFiliere}</option> : filieres.map(f => <option key={f} value={f}>{f}</option>)}</select></Field>
-    {!isAdmin && (!editT || editT.members.length < 2) && (
+    <Field label="Filière" id="t-fil-edit"><select id="t-fil-edit" className={inputCls} value={tFiliere} onChange={e => setTFiliere(e.target.value)} disabled={!useAdminTeamForm && !!myFiliere}>{(!useAdminTeamForm && myFiliere) ? <option value={myFiliere}>{myFiliere}</option> : filieres.map(f => <option key={f} value={f}>{f}</option>)}</select></Field>
+    {!useAdminTeamForm && (!editT || editT.members.length < 2) && (
       <Field label="Invite Users" id="t-users-edit">
         {InviteUsersWidget}
       </Field>
     )}
-    {isAdmin && (
+    {(useAdminTeamForm && editT && canManageTeam(editT)) && (
       <>
         <Field label="Members" id="t-members-edit">{AdminMembersWidget}</Field>
         <Field label="Status" id="t-status-edit"><select id="t-status-edit" className={inputCls} value={tStatus} onChange={e => setTStatus(e.target.value as TeamStatus)}>{(Object.keys(SC) as TeamStatus[]).map(s => <option key={s}>{s}</option>)}</select></Field>
@@ -475,10 +499,10 @@ export default function TeamsPage() {
 
 
   useEffect(() => {
-    if (!isAdmin && myFiliere && filterFiliere !== myFiliere) {
+    if (!canManageTeams && myFiliere && filterFiliere !== myFiliere) {
       setFilterFiliere(myFiliere);
     }
-  }, [isAdmin, myFiliere, filterFiliere]);
+  }, [canManageTeams, myFiliere, filterFiliere]);
 
   return (
     <DashboardLayout activePage="teams">
@@ -491,9 +515,9 @@ export default function TeamsPage() {
           className="rounded-lg border border-border/60 bg-dashboard-card px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none transition hover:border-border focus:border-primary focus:ring-1 focus:ring-primary/30"
           value={filterFiliere}
           onChange={(e) => setFilterFiliere(e.target.value)}
-          disabled={!isAdmin && !!myFiliere}
+          disabled={!canManageTeams && !!myFiliere}
         >
-          {isAdmin || !myFiliere ? (
+          {canManageTeams || !myFiliere ? (
             <>
               <option value="All">All Filières</option>
               {filieres.map((f) => (
@@ -603,7 +627,7 @@ export default function TeamsPage() {
                 ) : (
                   <span className="text-xs italic text-muted-foreground">No encadrant assigned</span>
                 )}
-                {isAdmin && (
+                {canManageTeam(team) && (
                   <button type="button" onClick={() => openAssign(team)} className="ml-auto flex items-center gap-1 rounded-md border border-border/60 px-2 py-1 text-[10px] text-muted-foreground hover:bg-chart-3/10 hover:text-chart-3 transition">
                     <Pencil className="h-3 w-3" /> Assign
                   </button>
@@ -640,10 +664,10 @@ export default function TeamsPage() {
                 {team.topic ? <span className="truncate text-sm">{team.topic}</span> : <span className="text-sm italic text-muted-foreground">No topic assigned</span>}
               </div>
               <div className="flex gap-2">
-                {(isAdmin || isMyTeam) && (
+                {(canManageTeam(team) || isMyTeam) && (
                   <button type="button" onClick={() => openEdit(team)} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/50 py-1.5 text-xs text-muted-foreground hover:bg-chart-3/15 hover:text-chart-3 transition"><Pencil className="h-3.5 w-3.5" />Edit</button>
                 )}
-                {isAdmin && (
+                {canManageTeam(team) && (
                   <button type="button" onClick={() => setDeleteTarget(team)} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/50 py-1.5 text-xs text-muted-foreground hover:bg-destructive/15 hover:text-destructive transition"><Trash2 className="h-3.5 w-3.5" />Delete</button>
                 )}
                 {isMyTeam && (
@@ -662,9 +686,18 @@ export default function TeamsPage() {
           <Field label="Select Encadrant" id="enc-select">
             <select id="enc-select" className={inputCls} value={assignEncadrant} onChange={e => setAssignEncadrant(e.target.value)}>
               <option value="">— None (remove encadrant) —</option>
-              {encadrants.map(e => <option key={e.id || e.email} value={e.name}>{e.name}</option>)}
+              {assignableEncadrants.length === 0 ? (
+                <option value="" disabled>No encadrant in {assignTarget?.filiere || "this filière"}</option>
+              ) : (
+                assignableEncadrants.map(e => <option key={e.id || e.email} value={e.name}>{e.name}</option>)
+              )}
             </select>
           </Field>
+          {assignTarget?.filiere && (
+            <p className="mb-4 text-xs text-muted-foreground">
+              Showing encadrants for filière: {assignTarget.filiere}
+            </p>
+          )}
           <SubmitBtn label="Save Assignment" />
         </form>
       </Modal>

@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { fetchFromApi, asApiList } from "@/api";
-import { isAdminRole, isTeacherRole } from "@/lib/roles";
+import { canManageScoped, isAdminRole, isTeacherRole, hasChefFiliere, hasChefDepartement } from "@/lib/roles";
+import { filterItemsByScopeTeams, getViewerScopeTeams } from "@/lib/announcementVisibility";
 import { Calendar, CheckCircle2, Clock, MapPin, Shield, Users, Trash2, Pencil, Undo2 } from "lucide-react";
 import type React from "react";
 import { toast } from "sonner";
@@ -24,6 +25,10 @@ export default function DefensesPage() {
   const { profile } = useUser();
   const isAdmin = isAdminRole(profile?.role);
   const isTeacher = isTeacherRole(profile?.role);
+  const isChefFiliere = hasChefFiliere(profile?.responsibilities);
+  const isChefDept = hasChefDepartement(profile?.responsibilities);
+  const isChef = isChefFiliere || isChefDept;
+  const canManageDefenses = canManageScoped(profile?.role, profile?.responsibilities);
 
   const [defenses, setDefenses] = useState<Defense[]>([]);
   const [filterFiliere, setFilterFiliere] = useState("All");
@@ -73,14 +78,20 @@ export default function DefensesPage() {
     t => Array.isArray(t.members) && t.members.includes(profile?.name || "")
   );
 
-  const teacherFilieres = [...new Set(teacherOwnTeams.map((t: any) => t.filiere).filter(Boolean))];
+  const scopeTeams = getViewerScopeTeams(teamsList, teacherOwnTeams, {
+    isAdmin,
+    isChefFiliere,
+    isChefDept,
+    isTeacher,
+  });
+  const teacherFilieres = [...new Set(scopeTeams.map((t: any) => t.filiere).filter(Boolean))];
   const teacherHasMultiFilieres = teacherFilieres.length > 1;
 
   const teamsForFilter =
     isAdmin
       ? (filterFiliere === "All" ? teamsList : teamsList.filter(t => normStr(t.filiere) === normStr(filterFiliere)))
       : isTeacher
-        ? (filterFiliere === "All" ? teacherOwnTeams : teacherOwnTeams.filter((t: any) => normStr(t.filiere) === normStr(filterFiliere)))
+        ? (filterFiliere === "All" ? scopeTeams : scopeTeams.filter((t: any) => normStr(t.filiere) === normStr(filterFiliere)))
         : [];
 
   function openSchedule(team = "") {
@@ -183,12 +194,7 @@ export default function DefensesPage() {
     }
     // Teacher: ONLY defenses belonging to supervised teams — never all
     else if (isTeacher && !isAdmin) {
-      const myTeamNames = teacherOwnTeams.map((t: any) => normStr(t.name));
-      result = defenses.filter(d => myTeamNames.includes(normStr(d.team)));
-      if (teacherHasMultiFilieres && filterFiliere !== "All")
-        result = result.filter(d => normStr(d.filiere) === normStr(filterFiliere));
-      if (filterTeam !== "All")
-        result = result.filter(d => normStr(d.team) === normStr(filterTeam));
+      result = filterItemsByScopeTeams(defenses, scopeTeams, filterFiliere, filterTeam);
     }
     // Admin: all defenses with filière + team cascade
     else {
@@ -213,8 +219,7 @@ export default function DefensesPage() {
     if (!isAdmin && !isTeacher) {
       seen = myTeam ? defenses.filter((d) => normStr(d.team) === normStr(myTeam.name)) : [];
     } else if (isTeacher && !isAdmin) {
-      const myTeamNames = teacherOwnTeams.map((t: any) => normStr(t.name));
-      seen = defenses.filter((d) => myTeamNames.includes(normStr(d.team)));
+      seen = filterItemsByScopeTeams(defenses, scopeTeams, "All", "All");
     } else {
       seen = defenses;
     }
@@ -227,8 +232,8 @@ export default function DefensesPage() {
       <PageTitle 
         title="Defenses" 
         subtitle="Schedule jury, rooms and grading for PFE defenses" 
-        actionLabel={isAdmin ? "Schedule Defense" : undefined} 
-        onAction={isAdmin ? () => openSchedule() : undefined} 
+        actionLabel={canManageDefenses ? "Schedule Defense" : undefined}
+        onAction={canManageDefenses ? () => openSchedule() : undefined}
       />
 
       {/* ── Role-aware filters ── */}
@@ -236,7 +241,7 @@ export default function DefensesPage() {
         <div className="mb-6 flex flex-wrap items-center gap-4">
           
           {/* Filière filter — Admin always, Teacher only if multi-filière */}
-          {(isAdmin || teacherHasMultiFilieres) && (
+          {(isAdmin || isChef || teacherHasMultiFilieres) && (
             <div className="flex items-center gap-2">
               <label htmlFor="filiere-filter" className="text-sm font-semibold text-dashboard-foreground">Filière:</label>
               <select
@@ -316,7 +321,7 @@ export default function DefensesPage() {
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
                   {d.status === "Done" ? (
-                    isAdmin ? (
+                    isAdmin || canManageDefenses ? (
                       <div className="flex items-center gap-2">
                         <span className="inline-flex items-center gap-1.5 rounded-lg bg-success/15 px-3 py-1.5 text-xs font-semibold text-success">
                           <CheckCircle2 className="h-3.5 w-3.5" /> Done
@@ -336,12 +341,12 @@ export default function DefensesPage() {
                         <CheckCircle2 className="h-3.5 w-3.5" /> Done
                       </span>
                     )
-                  ) : d.status === "Not Scheduled" && isAdmin ? (
+                  ) : d.status === "Not Scheduled" && canManageDefenses ? (
                     <button type="button" onClick={() => openSchedule(d.team)}
                       className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-4 py-2 text-sm text-muted-foreground transition hover:text-foreground">
                       <Clock className="h-4 w-4" /> Schedule
                     </button>
-                  ) : isAdmin ? (
+                  ) : canManageDefenses ? (
                     <button
                       type="button"
                       disabled={completingId === d.id}
@@ -351,7 +356,7 @@ export default function DefensesPage() {
                       <CheckCircle2 className="h-3.5 w-3.5" /> {completingId === d.id ? "Saving…" : "Done"}
                     </button>
                   ) : null}
-                  {isAdmin && (
+                  {canManageDefenses && (
                     <div className="flex items-center gap-1 border-l border-border/60 pl-2 ml-1">
                       <button type="button" onClick={() => openSchedule(d.team)} className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-surface hover:text-chart-3 transition" title="Edit">
                         <Pencil className="h-4 w-4" />

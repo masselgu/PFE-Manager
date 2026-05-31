@@ -6,6 +6,7 @@ export const AVATAR_COLORS = [
 ];
 
 type UserProfile = {
+  id?: number;
   name: string;
   email: string;
   phone: string;
@@ -92,6 +93,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
         const nameParts = (me.name || "").split(" ");
         const initials = nameParts.map((p: string) => p[0]).join("").slice(0, 2).toUpperCase();
         updateProfile({
+          id: typeof me.id === "number" ? me.id : profile.id,
           name: me.name,
           email: me.email || profile.email,
           phone: me.phone || profile.phone,

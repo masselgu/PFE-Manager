@@ -1,6 +1,7 @@
 import { useRef, useState, useEffect } from "react";
 import { fetchFromApi, fetchFromApiFormData, asApiList } from "@/api";
-import { isAdminRole, isTeacherRole } from "@/lib/roles";
+import { canManageScoped, isAdminRole, isTeacherRole, hasChefFiliere, hasChefDepartement } from "@/lib/roles";
+import { filterItemsByScopeTeams, getViewerScopeTeams } from "@/lib/announcementVisibility";
 import {
   CheckCircle2,
   Clock,
@@ -82,6 +83,10 @@ export default function SubmissionsPage() {
   const { profile } = useUser();
   const isAdmin = isAdminRole(profile?.role);
   const isTeacher = isTeacherRole(profile?.role);
+  const isChefFiliere = hasChefFiliere(profile?.responsibilities);
+  const isChefDept = hasChefDepartement(profile?.responsibilities);
+  const isChef = isChefFiliere || isChefDept;
+  const canManageSubs = canManageScoped(profile?.role, profile?.responsibilities);
   const canReview = isAdmin || isTeacher;
 
   const [subs, setSubs] = useState<Submission[]>([]);
@@ -133,7 +138,13 @@ export default function SubmissionsPage() {
 
   // ── Teacher's scope (from dedicated API endpoint — same as My Teams page) ──
   // teacherOwnTeams is populated from /auth/encadrant-students/ in the data fetch below.
-  const teacherFilieres = [...new Set(teacherOwnTeams.map((t: any) => t.filiere).filter(Boolean))];
+  const scopeTeams = getViewerScopeTeams(allTeams, teacherOwnTeams, {
+    isAdmin,
+    isChefFiliere,
+    isChefDept,
+    isTeacher,
+  });
+  const teacherFilieres = [...new Set(scopeTeams.map((t: any) => t.filiere).filter(Boolean))];
   const teacherHasMultiFilieres = teacherFilieres.length > 1;
 
   // Teams available in the team-filter dropdown (role-aware)
@@ -141,7 +152,7 @@ export default function SubmissionsPage() {
     isAdmin
       ? (filterFiliere === "All" ? allTeams : allTeams.filter(t => normStr(t.filiere) === normStr(filterFiliere)))
       : isTeacher
-        ? (filterFiliere === "All" ? teacherOwnTeams : teacherOwnTeams.filter((t: any) => normStr(t.filiere) === normStr(filterFiliere)))
+        ? (filterFiliere === "All" ? scopeTeams : scopeTeams.filter((t: any) => normStr(t.filiere) === normStr(filterFiliere)))
         : [];
 
   // ── Data fetching ──
@@ -299,12 +310,7 @@ export default function SubmissionsPage() {
     }
     // Teacher: ONLY submissions belonging to their supervised teams — never all
     else if (isTeacher && !isAdmin) {
-      const myTeamNames = teacherOwnTeams.map((t: any) => normStr(t.name));
-      result = subs.filter(s => myTeamNames.includes(normStr(s.team)));
-      if (teacherHasMultiFilieres && filterFiliere !== "All")
-        result = result.filter(s => normStr(s.filiere) === normStr(filterFiliere));
-      if (filterTeam !== "All")
-        result = result.filter(s => normStr(s.team) === normStr(filterTeam));
+      result = filterItemsByScopeTeams(subs, scopeTeams, filterFiliere, filterTeam);
     }
     // Admin: all, with filière + team cascade
     else {
@@ -330,8 +336,7 @@ export default function SubmissionsPage() {
     if (!isAdmin && !isTeacher) {
       seen = myTeam ? subs.filter((s) => normStr(s.team) === normStr(myTeam.name)) : [];
     } else if (isTeacher && !isAdmin) {
-      const myTeamNames = teacherOwnTeams.map((t: any) => normStr(t.name));
-      seen = subs.filter((s) => myTeamNames.includes(normStr(s.team)));
+      seen = filterItemsByScopeTeams(subs, scopeTeams, "All", "All");
     } else {
       seen = subs;
     }
@@ -353,7 +358,7 @@ export default function SubmissionsPage() {
         <div className="mb-6 flex flex-wrap items-center gap-4">
 
           {/* Filière filter — Admin always, Teacher only if multi-filière */}
-          {(isAdmin || teacherHasMultiFilieres) && (
+          {(isAdmin || isChef || teacherHasMultiFilieres) && (
             <div className="flex items-center gap-2">
               <label htmlFor="filiere-filter" className="text-sm font-semibold text-dashboard-foreground">Filière:</label>
               <select
@@ -486,7 +491,7 @@ export default function SubmissionsPage() {
                       <Trash2 className="h-3.5 w-3.5" /> Supprimer
                     </button>
                   )}
-                  {isAdmin && (
+                  {canManageSubs && (
                     <div className="flex items-center gap-1 border-l border-border/60 pl-2 ml-1">
                       <button type="button" onClick={() => setDetailSub(sub)}
                         className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-surface hover:text-chart-3 transition" title="Détails">

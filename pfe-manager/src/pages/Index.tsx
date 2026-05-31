@@ -46,6 +46,7 @@ const Index = () => {
       const initials = nameParts.map((p: string) => p[0]).join("").slice(0, 2).toUpperCase();
 
       login(res.token, {
+        id: res.user.id,
         name: res.user.name,
         email: res.user.email,
         role: res.user.role,

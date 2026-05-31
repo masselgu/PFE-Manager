@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
 import { ConfirmDialog, Field, inputCls, Modal, SubmitBtn } from "@/components/pfe/Modal";
 import { useUser } from "@/context/UserContext";
-import { isAdminRole, isEncadrantRole, isStudentRole } from "@/lib/roles";
+import { canManageScoped, filiereInScope, hasChefDepartement, hasChefFiliere, isAdminRole, isEncadrantRole, isStudentRole, isTopicValidatorRole } from "@/lib/roles";
 
 type TopicStatus = "Proposed" | "Under Review" | "Approved" | "Selected" | "Locked";
 type Tab = "proposals" | "available" | "selected";
@@ -41,6 +41,10 @@ export default function TopicsPage() {
   const isAdmin = isAdminRole(profile?.role);
   const isEncadrant = isEncadrantRole(profile?.role);
   const isStudent = isStudentRole(profile?.role) || (!isAdmin && !isEncadrant);
+  const isChefFiliere = hasChefFiliere(profile?.responsibilities);
+  const isChefDept = hasChefDepartement(profile?.responsibilities);
+  const canValidateTopics = isTopicValidatorRole(profile?.role, profile?.responsibilities);
+  const canManageTopics = canManageScoped(profile?.role, profile?.responsibilities);
 
   // Student's filière (auto-filter)
   const myFiliere = profile?.filiere || profile?.dept || "";
@@ -93,7 +97,7 @@ export default function TopicsPage() {
         );
         if (myT) setMyTeam({ id: myT.id, name: myT.name, topic: myT.topic });
       }
-      if (isAdmin) {
+      if (isAdmin || canManageTopics) {
         setAllTeams(teams.map((t: any) => ({ id: t.id, name: t.name, filiere: t.filiere, topic: t.topic })));
       }
     }).catch(() => {});
@@ -101,11 +105,18 @@ export default function TopicsPage() {
       const names = asApiList<any>(data).map((f: any) => f.name).filter(Boolean).sort();
       setDbFilieres(names);
     }).catch(() => {});
-  }, [isStudent, isAdmin, profile?.name]);
+  }, [isStudent, isAdmin, canManageTopics, profile?.name]);
 
   // Normalize accent+case for filière comparisons (e.g. "Genie Informatique" == "Génie Informatique")
   const normFil = (s: string) =>
     s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+  const canValidateTopic = (topic: Topic) => {
+    if (isAdmin) return true;
+    if (!canValidateTopics) return false;
+    return filiereInScope(topic.filiere, dbFilieres);
+  };
+  const canManageTopic = canValidateTopic;
 
   const byFiliere = (list: Topic[]) => {
     if (isStudent) return list;           // backend already did the filière filter
@@ -118,7 +129,7 @@ export default function TopicsPage() {
     t.status === "Proposed" || t.status === "Under Review"
   ));
   const availableTopics = byFiliere(
-    topics.filter(t => t.status === "Approved" && (isAdmin || !t.is_hidden))
+    topics.filter(t => t.status === "Approved" && (isAdmin || canManageTopics || !t.is_hidden))
   );
   // Students only see their own team's selected topic; admin/teachers see all
   const selectedTopics = byFiliere(topics.filter(t => {
@@ -137,7 +148,7 @@ export default function TopicsPage() {
   const canSelectTopic = isStudent && myTeam && !teamHasTopic && academicStep === 3;
   // Only allow proposing during Step 2 (except admin who can always propose)
   const canPropose = isAdmin || ((isStudent || isEncadrant) && academicStep === 2);
-  const canAdd = isAdmin || (isEncadrant && academicStep === 2);
+  const canAdd = isAdmin || ((isEncadrant || canManageTopics) && academicStep === 2);
 
   // availableFilieres = filières that have at least one topic (for filter bar highlighting)
   // dbFilieres = all filières from the Filières admin page (used for form dropdowns)
@@ -359,7 +370,7 @@ export default function TopicsPage() {
         setMyTeam(prev => prev ? { ...prev, topic: null } : prev);
       }
       // Clear admin allTeams entry
-      if (isAdmin && prevTeam) {
+      if ((isAdmin || canManageTopics) && prevTeam) {
         setAllTeams(prev => prev.map(t => t.name === prevTeam ? { ...t, topic: '' } : t));
       }
       toast.success(`Topic "${deselectTarget.title}" released — back to Available.`);
@@ -522,6 +533,7 @@ export default function TopicsPage() {
         {activeTab === "proposals" && (
           <p className="text-sm text-muted-foreground">
             {isAdmin ? "Review student and teacher proposals. Approve topics to make them available for selection." :
+             canValidateTopics ? "Review proposals in your filière scope. Approve topics to make them available for selection." :
              academicStep !== 2 ? <span className="text-warning">⚠ Proposing topics is only available during Step 2. Currently at Step {academicStep}.</span> :
              isEncadrant ? "Your proposed topics await admin approval before students can select them." :
              "Your submitted proposals are shown here. The admin will review and approve them."}
@@ -537,7 +549,7 @@ export default function TopicsPage() {
                isAdmin ? "Approved topics for selection. Hidden topics are only visible to you." :
                "Approved topics available for student teams to select."}
             </p>
-            {isAdmin && approvedForBulk.length > 0 && (
+            {canManageTopics && approvedForBulk.length > 0 && (
               <div className="flex flex-wrap gap-2 shrink-0">
                 <button
                   type="button"
@@ -582,6 +594,7 @@ export default function TopicsPage() {
             const Icon = cfg.icon;
             const isOwnTopic = topic.proposer === profile?.name;
             const isMyTeamTopic = myTeam && topic.assignedTeam === myTeam.name;
+            const hideProposerInfo = isStudent && activeTab !== "proposals";
 
             return (
               <article
@@ -598,11 +611,13 @@ export default function TopicsPage() {
                     <Icon className="h-3 w-3" />{cfg.label}
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <span className={`rounded-full border border-border/50 px-2 py-0.5 text-[10px] font-medium ${topic.proposerType === "Teacher" ? "text-chart-3" : "text-chart-4"}`}>
-                      {topic.proposerType}
-                    </span>
+                    {!hideProposerInfo && (
+                      <span className={`rounded-full border border-border/50 px-2 py-0.5 text-[10px] font-medium ${topic.proposerType === "Teacher" ? "text-chart-3" : "text-chart-4"}`}>
+                        {topic.proposerType}
+                      </span>
+                    )}
                     {isMyTeamTopic && <span className="rounded-full bg-success/15 px-2 py-0.5 text-[10px] font-bold text-success">Your Team</span>}
-                    {isAdmin && topic.is_hidden && (
+                    {(isAdmin || canManageTopics) && topic.is_hidden && (
                       <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-bold text-warning">Hidden</span>
                     )}
                   </div>
@@ -614,9 +629,9 @@ export default function TopicsPage() {
 
                 {/* Meta */}
                 <div className="mb-4 space-y-1.5 border-t border-border/40 pt-3">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <div className={`flex items-center text-xs text-muted-foreground ${hideProposerInfo ? "" : "justify-between"}`}>
                     <span className="rounded bg-surface px-2 py-0.5 font-mono text-[10px]">{topic.filiere}</span>
-                    <span>{topic.proposer}</span>
+                    {!hideProposerInfo && <span>{topic.proposer}</span>}
                   </div>
                   {topic.assignedTeam && (
                     <div className="flex items-center gap-1.5 rounded-md bg-chart-3/10 px-2.5 py-1.5">
@@ -628,8 +643,8 @@ export default function TopicsPage() {
 
                 {/* Actions */}
                 <div className="flex flex-wrap gap-2">
-                  {/* Admin: Approve/Reject (proposal tab only) */}
-                  {isAdmin && activeTab === "proposals" && topic.status !== "Approved" && (
+                  {/* Admin / Chef: Approve/Reject (proposal tab only, in scope) */}
+                  {canValidateTopic(topic) && activeTab === "proposals" && topic.status !== "Approved" && (
                     <>
                       <button
                         type="button"
@@ -660,7 +675,7 @@ export default function TopicsPage() {
                   )}
 
                   {/* Admin: Assign to Team (available tab) */}
-                  {isAdmin && activeTab === "available" && !topic.is_hidden && (
+                  {canManageTopic(topic) && activeTab === "available" && !topic.is_hidden && (
                     <button
                       type="button"
                       onClick={() => { setAdminAssignTarget(topic); setAdminPickedTeam(""); }}
@@ -671,7 +686,7 @@ export default function TopicsPage() {
                   )}
 
                   {/* Admin: Hide / unhide (available tab) */}
-                  {isAdmin && activeTab === "available" && (
+                  {canManageTopic(topic) && activeTab === "available" && (
                     <button
                       type="button"
                       onClick={() => handleToggleHide(topic)}
@@ -690,7 +705,7 @@ export default function TopicsPage() {
                   )}
 
                   {/* Student & Admin: Deselect (selected tab) */}
-                  {activeTab === "selected" && (isAdmin || (isStudent && myTeam && topic.assignedTeam === myTeam.name)) && (
+                  {activeTab === "selected" && (canManageTopic(topic) || (isStudent && myTeam && topic.assignedTeam === myTeam.name)) && (
                     <button
                       type="button"
                       onClick={() => setDeselectTarget(topic)}
@@ -701,9 +716,9 @@ export default function TopicsPage() {
                   )}
 
                   {/* Edit / Delete — non-admin can only edit during Step 2 */}
-                  {(isAdmin || ((isEncadrant && isOwnTopic) || (isStudent && isOwnTopic && activeTab === "proposals")) && academicStep === 2) && (
+                  {(canManageTopic(topic) || ((isEncadrant && isOwnTopic) || (isStudent && isOwnTopic && activeTab === "proposals")) && academicStep === 2) && (
                     <>
-                      {(activeTab === "proposals" || isAdmin) && (
+                      {(activeTab === "proposals" || canManageTopic(topic)) && (
                         <button
                           type="button" onClick={() => openEdit(topic)}
                           className="flex items-center justify-center gap-1 rounded-lg border border-border/50 px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-chart-3/10 hover:text-chart-3 transition"
@@ -711,7 +726,7 @@ export default function TopicsPage() {
                           <Pencil className="h-3 w-3" />
                         </button>
                       )}
-                      {isAdmin && (
+                      {canManageTopic(topic) && (
                         <button
                           type="button" onClick={() => setDeleteTarget(topic)}
                           className="flex items-center justify-center gap-1 rounded-lg border border-border/50 px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition"

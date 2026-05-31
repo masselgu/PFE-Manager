@@ -1,11 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Camera,
-  Check,
   GraduationCap,
-  KeyRound,
-  Lock,
   Mail,
   Phone,
   RefreshCw,
@@ -13,9 +10,6 @@ import {
   Shield,
   User,
   Building2,
-  Eye,
-  EyeOff,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
@@ -28,10 +22,6 @@ import {
   isTeacherRole,
   RESPONSIBILITY_LABELS,
 } from "@/lib/roles";
-import {
-  passwordStrengthScore,
-  validatePasswordPolicy,
-} from "@/lib/passwordPolicy";
 
 const MAX_AVATAR_BYTES = 500_000;
 const readOnlyCls = `${inputCls} cursor-not-allowed bg-secondary/50`;
@@ -66,30 +56,11 @@ export default function ProfilePage() {
 
   const [loading, setLoading] = useState(true);
   const [savingProfile, setSavingProfile] = useState(false);
-  const [savingPassword, setSavingPassword] = useState(false);
 
   const [phone, setPhone] = useState("");
   const [bio, setBio] = useState("");
 
-  const [showCurrent, setShowCurrent] = useState(false);
-  const [showNew, setShowNew] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
-  const [currentPwd, setCurrentPwd] = useState("");
-  const [newPwd, setNewPwd] = useState("");
-  const [confirmPwd, setConfirmPwd] = useState("");
-
   const fileRef = useRef<HTMLInputElement>(null);
-
-  const passwordValidation = useMemo(
-    () =>
-      validatePasswordPolicy(newPwd, {
-        name: profile?.name,
-        email: profile?.email,
-      }),
-    [newPwd, profile?.name, profile?.email]
-  );
-
-  const passwordStrength = passwordStrengthScore(passwordValidation.checks);
 
   useEffect(() => {
     if (!profile) return;
@@ -179,46 +150,11 @@ export default function ProfilePage() {
     }
   }
 
-  async function handleChangePassword(e: React.FormEvent) {
-    e.preventDefault();
-    if (!currentPwd) {
-      toast.error("Enter your current password");
-      return;
-    }
-    if (!passwordValidation.valid) {
-      toast.error(passwordValidation.errors[0] || "Password does not meet requirements");
-      return;
-    }
-    if (newPwd !== confirmPwd) {
-      toast.error("Passwords do not match");
-      return;
-    }
-
-    setSavingPassword(true);
-    try {
-      await fetchFromApi("/auth/change-password/", {
-        method: "POST",
-        body: JSON.stringify({
-          current_password: currentPwd,
-          new_password: newPwd,
-        }),
-      });
-      toast.success("Password changed successfully");
-      setCurrentPwd("");
-      setNewPwd("");
-      setConfirmPwd("");
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to change password");
-    } finally {
-      setSavingPassword(false);
-    }
-  }
-
   return (
     <DashboardLayout activePage="profile">
       <PageTitle
         title="My Profile"
-        subtitle="Manage your photo, contact details, and account security"
+        subtitle="Manage your photo and contact details"
       />
 
       {loading ? (
@@ -421,152 +357,6 @@ export default function ProfilePage() {
                       <Save className="h-4 w-4" />
                     )}
                     Save Changes
-                  </button>
-                </div>
-              </form>
-            </section>
-
-            <section className="rounded-2xl border border-border/60 bg-dashboard-card p-6 shadow-sm">
-              <div className="mb-6 flex items-center gap-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-warning/15">
-                  <KeyRound className="h-5 w-5 text-warning" />
-                </div>
-                <div>
-                  <h2 className="font-bold text-dashboard-foreground">Change Password</h2>
-                  <p className="text-xs text-muted-foreground">
-                    8+ chars with upper & lower case, a number, a symbol, and no weak patterns
-                  </p>
-                </div>
-              </div>
-
-              <form onSubmit={handleChangePassword} className="space-y-4">
-                <Field label="Current Password" id="pwd-current">
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                    <input
-                      id="pwd-current"
-                      type={showCurrent ? "text" : "password"}
-                      className={`${inputCls} pl-9 pr-10`}
-                      value={currentPwd}
-                      onChange={(e) => setCurrentPwd(e.target.value)}
-                      placeholder="••••••••"
-                      autoComplete="current-password"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowCurrent((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    >
-                      {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </Field>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="New Password" id="pwd-new">
-                    <div className="relative">
-                      <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                      <input
-                        id="pwd-new"
-                        type={showNew ? "text" : "password"}
-                        className={`${inputCls} pl-9 pr-10`}
-                        value={newPwd}
-                        onChange={(e) => setNewPwd(e.target.value)}
-                        placeholder="e.g. Pfe@2026x"
-                        autoComplete="new-password"
-                        minLength={8}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNew((v) => !v)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                      >
-                        {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </Field>
-                  <Field label="Confirm New Password" id="pwd-confirm">
-                    <div className="relative">
-                      <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                      <input
-                        id="pwd-confirm"
-                        type={showConfirm ? "text" : "password"}
-                        className={`${inputCls} pl-9 pr-10`}
-                        value={confirmPwd}
-                        onChange={(e) => setConfirmPwd(e.target.value)}
-                        placeholder="Re-enter new password"
-                        autoComplete="new-password"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirm((v) => !v)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                      >
-                        {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </Field>
-                </div>
-
-                {newPwd && (
-                  <div className="rounded-lg border border-border/60 bg-surface px-4 py-3">
-                    <p className="mb-2 text-xs font-medium text-muted-foreground">Password requirements</p>
-                    <ul className="mb-3 space-y-1.5">
-                      {passwordValidation.checks.map((check) => (
-                        <li
-                          key={check.id}
-                          className={`flex items-start gap-2 text-xs ${
-                            check.pass ? "text-success" : "text-muted-foreground"
-                          }`}
-                        >
-                          {check.pass ? (
-                            <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          ) : (
-                            <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive/80" />
-                          )}
-                          <span>{check.label}</span>
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="mb-1.5 text-xs text-muted-foreground">Strength</p>
-                    <div className="flex gap-1">
-                      {[1, 2, 3, 4].map((i) => {
-                        const colors = ["bg-destructive", "bg-warning", "bg-chart-3", "bg-success"];
-                        const activeColor =
-                          passwordStrength > 0 ? colors[passwordStrength - 1] : "bg-secondary";
-                        return (
-                          <div
-                            key={i}
-                            className={`h-1.5 flex-1 rounded-full transition-all ${
-                              i <= passwordStrength && passwordStrength > 0
-                                ? activeColor
-                                : "bg-secondary"
-                            }`}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="submit"
-                    disabled={
-                      savingPassword ||
-                      !currentPwd ||
-                      !passwordValidation.valid ||
-                      !confirmPwd ||
-                      newPwd !== confirmPwd
-                    }
-                    className="inline-flex items-center gap-2 rounded-lg bg-warning/15 px-5 py-2.5 text-sm font-semibold text-warning transition hover:bg-warning/25 active:scale-95 disabled:opacity-60"
-                  >
-                    {savingPassword ? (
-                      <RefreshCw className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <KeyRound className="h-4 w-4" />
-                    )}
-                    Update Password
                   </button>
                 </div>
               </form>

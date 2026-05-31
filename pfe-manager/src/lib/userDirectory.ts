@@ -106,13 +106,20 @@ function whitelistFilieres(u: { filiere?: string; filieres?: string[] }): string
 function toDirectoryUser(
   partial: Partial<DirectoryUser> & { full_name: string }
 ): DirectoryUser {
+  const filieres =
+    Array.isArray(partial.filieres) && partial.filieres.length > 0
+      ? partial.filieres.filter(Boolean)
+      : partial.filiere
+        ? [partial.filiere]
+        : [];
   return {
     full_name: partial.full_name,
     email: partial.email || "",
     role: partial.role || "",
     code_apogee: partial.code_apogee || "",
     responsibilities: partial.responsibilities || [],
-    filiere: partial.filiere || "",
+    filiere: partial.filiere || filieres[0] || "",
+    filieres,
     department: partial.department || "",
     is_active: partial.is_active !== false,
     id: partial.id,

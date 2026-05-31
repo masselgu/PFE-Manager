@@ -1,14 +1,26 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { fetchFromApi, asApiList } from "@/api";
-import { BookOpen, Building2, FileText, Users, Pencil, Trash2 } from "lucide-react";
+import { BookOpen, Building2, Pencil, Trash2 } from "lucide-react";
 import type React from "react";
 import { toast } from "sonner";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
 import { ConfirmDialog, Field, inputCls, Modal, SubmitBtn } from "@/components/pfe/Modal";
 import { useUser } from "@/context/UserContext";
-import { isAdminRole, isTeacherRole } from "@/lib/roles";
+import { loadAcademicSnapshot, notifyAcademicDataUpdated, PFE_DATA_UPDATED_EVENT } from "@/lib/academicStats";
+import { hasChefDepartement, hasChefFiliere, isAdminRole } from "@/lib/roles";
 
-type Filiere = { id: number; name: string; code: string; department: string; teachers?: number; teams?: number; topics?: number; topicsApproved?: number; accent?: string; border?: string; };
+type Filiere = {
+  id: number;
+  name: string;
+  code: string;
+  department: string;
+  teacherCount?: number;
+  teamCount?: number;
+  topicCount?: number;
+  topicsApproved?: number;
+  accent?: string;
+  border?: string;
+};
 
 const FILIERE_ACCENTS = [
   { accent: "bg-chart-3/15 text-chart-3", border: "border-chart-3/30" },
@@ -20,6 +32,11 @@ const FILIERE_ACCENTS = [
 export default function FilieresPage() {
   const { profile } = useUser();
   const isAdmin = isAdminRole(profile?.role);
+  const isChefFiliere = hasChefFiliere(profile?.responsibilities);
+  const isChefDept = hasChefDepartement(profile?.responsibilities);
+  const canAddFiliere = isAdmin || isChefDept;
+  const canEditFiliere = isAdmin || isChefFiliere || isChefDept;
+  const canDeleteFiliere = isAdmin || isChefDept;
   const [filieres, setFilieres] = useState<Filiere[]>([]);
   const [open, setOpen] = useState(false);
   const [editF, setEditF] = useState<Filiere | null>(null);
@@ -29,25 +46,34 @@ export default function FilieresPage() {
   const [dept, setDept] = useState("");
   const [departments, setDepartments] = useState<any[]>([]);
 
-  const [teams, setTeams] = useState<any[]>([]);
-  const [topics, setTopics] = useState<any[]>([]);
-  const [allUsers, setAllUsers] = useState<any[]>([]);
-
-  useEffect(() => {
-    fetchFromApi("/filieres/")
-      .then((d) => setFilieres(asApiList<Filiere>(d)))
-      .catch(() => toast.error("Failed to fetch filieres"));
-    fetchFromApi("/teams/").then((d) => setTeams(asApiList(d))).catch(() => {});
-    fetchFromApi("/topics/").then((d) => setTopics(asApiList(d))).catch(() => {});
-    fetchFromApi("/auth/users/").then((d) => setAllUsers(asApiList(d))).catch(() => {});
-    fetchFromApi("/departments/").then((d) => {
-      const arr = asApiList<{ id: number; name: string }>(d);
-      setDepartments(arr);
-      if (arr.length > 0) setDept(arr[0].name);
-    }).catch(() => {});
+  const loadData = useCallback(async () => {
+    try {
+      const data = await loadAcademicSnapshot();
+      setFilieres(data.filieres as Filiere[]);
+    } catch {
+      toast.error("Failed to fetch filieres");
+    }
   }, []);
 
-  const normStr = (s: string) => (s || "").normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  useEffect(() => {
+    loadData();
+    fetchFromApi("/departments/")
+      .then((d) => {
+        const arr = asApiList<{ id: number; name: string }>(d);
+        setDepartments(arr);
+        if (arr.length > 0) setDept(arr[0].name);
+      })
+      .catch(() => {});
+    const onUpdate = () => {
+      loadData();
+    };
+    window.addEventListener(PFE_DATA_UPDATED_EVENT, onUpdate);
+    window.addEventListener("focus", onUpdate);
+    return () => {
+      window.removeEventListener(PFE_DATA_UPDATED_EVENT, onUpdate);
+      window.removeEventListener("focus", onUpdate);
+    };
+  }, [loadData]);
 
   function openAdd() { setName(""); setCode(""); setDept(departments[0]?.name || ""); setOpen(true); }
   function openEdit(f: Filiere) { setName(f.name); setCode(f.code); setDept(f.department); setEditF(f); }
@@ -61,6 +87,7 @@ export default function FilieresPage() {
       });
       setFilieres(p => [...p, newFiliere]);
       toast.success(`Filière "${name}" added`); setOpen(false);
+      notifyAcademicDataUpdated();
     } catch (err) { toast.error("Failed to add filiere"); }
   }
 
@@ -74,6 +101,7 @@ export default function FilieresPage() {
       });
       setFilieres(p => p.map(f => f.id === editF.id ? updated : f));
       toast.success("Filière updated"); setEditF(null);
+      notifyAcademicDataUpdated();
     } catch (err) { toast.error("Failed to update filiere"); }
   }
 
@@ -84,6 +112,7 @@ export default function FilieresPage() {
       setFilieres(p => p.filter(f => f.id !== deleteTarget.id));
       toast.success(`"${deleteTarget.name}" deleted`);
       setDeleteTarget(null);
+      notifyAcademicDataUpdated();
     } catch (err) { toast.error("Failed to delete filiere"); }
   }
 
@@ -91,7 +120,7 @@ export default function FilieresPage() {
     <Field label="Program Name" id="fil-name"><input id="fil-name" className={inputCls} placeholder="e.g. Génie Informatique" value={name} onChange={e => setName(e.target.value)} required /></Field>
     <Field label="Code" id="fil-code"><input id="fil-code" className={inputCls} placeholder="e.g. GI" value={code} onChange={e => setCode(e.target.value)} required maxLength={4} /></Field>
     <Field label="Department" id="fil-dept">
-      <select id="fil-dept" className={inputCls} value={dept} onChange={e => setDept(e.target.value)} required>
+      <select id="fil-dept" className={inputCls} value={dept} onChange={e => setDept(e.target.value)} required disabled={isChefFiliere && !isAdmin && !!editF}>
         {departments.length === 0 ? (
           <option value="">No department — add one first</option>
         ) : (
@@ -103,24 +132,18 @@ export default function FilieresPage() {
 
   return (
     <DashboardLayout activePage="filieres">
-      <PageTitle title="Filières" subtitle="Manage academic programs" actionLabel={isAdmin ? "Add Filière" : undefined} onAction={isAdmin ? openAdd : undefined} />
+      <PageTitle title="Filières" subtitle="Manage academic programs" actionLabel={canAddFiliere ? "Add Filière" : undefined} onAction={canAddFiliere ? openAdd : undefined} />
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {filieres.length === 0 && (
           <p className="col-span-full py-12 text-center text-sm text-muted-foreground">No filières yet</p>
         )}
         {filieres.map((f, idx) => {
           const style = FILIERE_ACCENTS[idx % FILIERE_ACCENTS.length];
-          const fTeams   = teams.filter(t => normStr(t.filiere) === normStr(f.name));
-          const fTopics  = topics.filter(t => normStr(t.filiere) === normStr(f.name));
-          const fApproved = fTopics.filter(t => t.status === "Approved" || t.status === "Accepted").length;
-          const fTeacherCount = allUsers.filter(u =>
-            isTeacherRole(u.role) &&
-            (
-              normStr(u.filiere) === normStr(f.name) ||
-              u.filieres?.some((item: string) => normStr(item) === normStr(f.name))
-            )
-          ).length;
-          const pct = fTopics.length > 0 ? Math.round((fApproved / fTopics.length) * 100) : 0;
+          const fTeacherCount = f.teacherCount ?? 0;
+          const fTeams = f.teamCount ?? 0;
+          const fTopics = f.topicCount ?? 0;
+          const fApproved = f.topicsApproved ?? 0;
+          const pct = fTopics > 0 ? Math.round((fApproved / fTopics) * 100) : 0;
           return (
             <article key={f.id} className={`rounded-xl border bg-dashboard-card p-5 shadow-sm ${f.border || style.border}`}>
               <div className="mb-4 flex items-start gap-3">
@@ -132,17 +155,21 @@ export default function FilieresPage() {
               </div>
               <div className="mb-4 grid grid-cols-3 divide-x divide-border/40 rounded-lg bg-surface/50 py-3 text-center text-xs">
                 <div><p className="font-bold text-sm">{fTeacherCount}</p><p className="text-muted-foreground">Teachers</p></div>
-                <div><p className="font-bold text-sm">{fTeams.length}</p><p className="text-muted-foreground">Teams</p></div>
-                <div><p className="font-bold text-sm">{fTopics.length}</p><p className="text-muted-foreground">Topics</p></div>
+                <div><p className="font-bold text-sm">{fTeams}</p><p className="text-muted-foreground">Teams</p></div>
+                <div><p className="font-bold text-sm">{fTopics}</p><p className="text-muted-foreground">Topics</p></div>
               </div>
               <div className="mb-4">
-                <div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>Approved</span><span>{fApproved}/{fTopics.length}</span></div>
+                <div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>Approved</span><span>{fApproved}/{fTopics}</span></div>
                 <div className="h-1.5 rounded-full bg-secondary"><div className="h-full rounded-full bg-success" style={{ width: `${pct}%` }} /></div>
               </div>
-              {isAdmin && (
+              {(canEditFiliere || canDeleteFiliere) && (
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => openEdit(f)} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/50 py-1.5 text-xs text-muted-foreground hover:bg-chart-3/15 hover:text-chart-3 transition"><Pencil className="h-3.5 w-3.5" />Edit</button>
-                  <button type="button" onClick={() => setDeleteTarget(f)} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/50 py-1.5 text-xs text-muted-foreground hover:bg-destructive/15 hover:text-destructive transition"><Trash2 className="h-3.5 w-3.5" />Delete</button>
+                  {canEditFiliere && (
+                    <button type="button" onClick={() => openEdit(f)} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/50 py-1.5 text-xs text-muted-foreground hover:bg-chart-3/15 hover:text-chart-3 transition"><Pencil className="h-3.5 w-3.5" />Edit</button>
+                  )}
+                  {canDeleteFiliere && (
+                    <button type="button" onClick={() => setDeleteTarget(f)} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/50 py-1.5 text-xs text-muted-foreground hover:bg-destructive/15 hover:text-destructive transition"><Trash2 className="h-3.5 w-3.5" />Delete</button>
+                  )}
                 </div>
               )}
             </article>
