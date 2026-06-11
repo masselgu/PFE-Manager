@@ -176,14 +176,15 @@ export function DashboardLayout({
     }
   }, [isAuthenticated, navigate]);
 
+  const sidebarKey = `sidebarCollapsed_uid_${profile?.id ?? "guest"}`;
   const [collapsed, setCollapsed] = useState(() => {
-    return localStorage.getItem("sidebarCollapsed") === "true";
+    return localStorage.getItem(`sidebarCollapsed_uid_${profile?.id ?? "guest"}`) === "true";
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
-    localStorage.setItem("sidebarCollapsed", String(collapsed));
-  }, [collapsed]);
+    localStorage.setItem(sidebarKey, String(collapsed));
+  }, [collapsed, sidebarKey]);
 
   useEffect(() => {
     setMobileNavOpen(false);
@@ -364,11 +365,13 @@ export function DashboardLayout({
       .catch(() => {});
   }, [isAuthenticated]);
 
+  // Clear notifications immediately when user changes, then re-fetch
   useEffect(() => {
+    setNotifs([]);
     fetchNotifs();
     const interval = setInterval(fetchNotifs, 15000);
     return () => clearInterval(interval);
-  }, [fetchNotifs]);
+  }, [profile?.id, fetchNotifs]);
 
   const unreadCount = notifs.filter((n) => n.unread).length;
 
