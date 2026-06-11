@@ -84,7 +84,6 @@ class Team(models.Model):
     filiere = models.CharField(max_length=100)
     members = models.JSONField(default=list) # List of member names
     topic = models.CharField(max_length=200, null=True, blank=True)
-    status = models.CharField(max_length=50, default="Forming")
     encadrant = models.CharField(max_length=100, blank=True, null=True)
     repoUrl = models.CharField(max_length=255, blank=True, null=True)
     lastCommitDate = models.CharField(max_length=50, blank=True, null=True)
@@ -187,9 +186,17 @@ class Announcement(models.Model):
     audience = models.CharField(max_length=50)
     time = models.CharField(max_length=50)
     pinned = models.BooleanField(default=False)
+    expires_at = models.DateTimeField(null=True, blank=True, help_text="Auto-remove after this date/time. Leave blank for no expiry.")
 
     def __str__(self):
         return self.title
+
+    @property
+    def is_expired(self):
+        if not self.expires_at:
+            return False
+        from django.utils import timezone
+        return timezone.now() >= self.expires_at
 
 class AcademicYear(models.Model):
     label = models.CharField(max_length=50, unique=True)

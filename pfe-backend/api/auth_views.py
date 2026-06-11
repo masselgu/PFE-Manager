@@ -566,6 +566,21 @@ class ProfileUpdateView(views.APIView):
             profile = UserProfile.objects.create(user=user)
 
         data = request.data
+
+        # Admin-only: allow updating name and email
+        if _require_admin_user(user):
+            if 'name' in data:
+                new_name = (data.get('name') or '').strip()
+                if new_name:
+                    user.first_name = new_name
+                    user.last_name = ''
+                    user.save(update_fields=['first_name', 'last_name'])
+            if 'email' in data:
+                new_email = (data.get('email') or '').strip().lower()
+                if new_email:
+                    user.email = new_email
+                    user.save(update_fields=['email'])
+
         if 'phone' in data:
             profile.phone = (data.get('phone') or '')[:20]
         if 'bio' in data:
@@ -1115,6 +1130,44 @@ class WhitelistImportView(views.APIView):
         }, status=status.HTTP_200_OK)
 
 
+def _norm_person_name(name: str) -> str:
+    if not name:
+        return ""
+    return unicodedata.normalize('NFD', name).encode('ascii', 'ignore').decode('utf-8').lower().strip()
+
+
+def _resolve_encadrant_display_name(user, override: str | None = None) -> str:
+    if override:
+        return override.strip()
+    entry = get_whitelist_entry(user)
+    if entry and entry.full_name:
+        return entry.full_name.strip()
+    return (user.first_name or user.username or "").strip()
+
+
+def _teams_supervised_by_encadrant(encadrant_name: str):
+    """Teams where this teacher is assigned as encadrant (not filière-wide chef scope)."""
+    from .models import Team
+
+    name = (encadrant_name or "").strip()
+    if not name:
+        return Team.objects.none()
+
+    direct = Team.objects.filter(encadrant__iexact=name)
+    if direct.exists():
+        return direct
+
+    target = _norm_person_name(name)
+    if not target:
+        return Team.objects.none()
+
+    matched_ids = [
+        t.id for t in Team.objects.exclude(encadrant__isnull=True).exclude(encadrant='')
+        if _norm_person_name(t.encadrant) == target
+    ]
+    return Team.objects.filter(id__in=matched_ids) if matched_ids else Team.objects.none()
+
+
 class EncadrantStudentsView(views.APIView):
     """
     GET /api/auth/encadrant-students/
@@ -1124,42 +1177,15 @@ class EncadrantStudentsView(views.APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        from .models import Team
-        encadrant_name = request.query_params.get('encadrant')
-        if encadrant_name and not _require_admin_user(request.user):
+        encadrant_param = (request.query_params.get('encadrant') or '').strip()
+        if encadrant_param and not _require_admin_user(request.user):
             return Response({'error': 'Admin access required to query another encadrant.'}, status=status.HTTP_403_FORBIDDEN)
-        if not encadrant_name:
-            encadrant_name = request.user.first_name or request.user.username
 
-        profile = getattr(request.user, 'profile', None)
-        responsibilities = profile.responsibilities if profile else []
-        is_chef_f = 'Chef_Filiere' in responsibilities
-        is_chef_d = 'Chef_Departement' in responsibilities
-
-        if is_chef_f or is_chef_d:
-            entry = get_whitelist_entry(request.user)
-            if is_chef_d and entry and entry.department:
-                from .models import Filiere
-                filieres = list(
-                    Filiere.objects.filter(department__iexact=entry.department).values_list('name', flat=True)
-                )
-                if not filieres:
-                    from .models import WhitelistedUser
-                    filieres = list(
-                        WhitelistedUser.objects.filter(department__iexact=entry.department, is_active=True)
-                        .exclude(filiere='').exclude(filiere__isnull=True)
-                        .values_list('filiere', flat=True).distinct()
-                    )
-            elif entry:
-                filieres = entry.get_filieres()
-            else:
-                filieres = []
-            q = Q(pk__in=[])
-            for f in filieres:
-                q |= Q(filiere__iexact=f)
-            teams_qs = Team.objects.filter(q).distinct() if filieres else Team.objects.none()
-        else:
-            teams_qs = Team.objects.filter(encadrant__iexact=encadrant_name)
+        encadrant_name = _resolve_encadrant_display_name(
+            request.user,
+            encadrant_param or None,
+        )
+        teams_qs = _teams_supervised_by_encadrant(encadrant_name)
 
         data = []
         for t in teams_qs:
@@ -1169,7 +1195,6 @@ class EncadrantStudentsView(views.APIView):
                 'filiere': t.filiere,
                 'members': t.members,
                 'topic': t.topic,
-                'status': t.status,
                 'encadrant': t.encadrant,
                 'repoUrl': t.repoUrl,
             })

@@ -14,12 +14,12 @@ def run():
         Filiere.objects.get_or_create(name=f, defaults={"code": f[:3].upper(), "department": "General"})
 
     teams = [
-        {"name":"wlad lkhayriya",  "filiere":"Génie Informatique",          "members":["Achraf B.","Sara K."],  "topic":"AI PFE Platform",              "status":"Active"},
-        {"name":"Team Alpha",       "filiere":"Intelligence Artificielle",    "members":["Karim M."],             "topic":"",                           "status":"Forming"},
-        {"name":"DataMinds",        "filiere":"Statistiques & Data",          "members":["Nadia O.","Hassan R."], "topic":"Predictive Analytics Dashboard","status":"Submitted"},
-        {"name":"EmbedTech",        "filiere":"Systèmes Embarqués",           "members":["Yassine C.","Imane L."],"topic":"IoT Smart Campus",             "status":"Defended"},
-        {"name":"NetCore",          "filiere":"Réseaux & Systèmes",           "members":["Amine T."],             "topic":"",                           "status":"Forming"},
-        {"name":"MathFlow",         "filiere":"Mathématiques & Modélisation", "members":["Leila H.","Omar S."],   "topic":"Numerical Simulation Tool",    "status":"Active"},
+        {"name":"wlad lkhayriya",  "filiere":"Génie Informatique",          "members":["Achraf B.","Sara K."],  "topic":"AI PFE Platform"},
+        {"name":"Team Alpha",       "filiere":"Intelligence Artificielle",    "members":["Karim M."],             "topic":""},
+        {"name":"DataMinds",        "filiere":"Statistiques & Data",          "members":["Nadia O.","Hassan R."], "topic":"Predictive Analytics Dashboard"},
+        {"name":"EmbedTech",        "filiere":"Systèmes Embarqués",           "members":["Yassine C.","Imane L."],"topic":"IoT Smart Campus"},
+        {"name":"NetCore",          "filiere":"Réseaux & Systèmes",           "members":["Amine T."],             "topic":""},
+        {"name":"MathFlow",         "filiere":"Mathématiques & Modélisation", "members":["Leila H.","Omar S."],   "topic":"Numerical Simulation Tool"},
     ]
     for t in teams:
         Team.objects.get_or_create(name=t['name'], defaults=t)

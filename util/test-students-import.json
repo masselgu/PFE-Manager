@@ -1,0 +1,12 @@
+[
+  { "NumApogee": "20210001", "nom": "El Amrani",  "prenom": "Youssef", "filiere": "Génie Informatique", "anneeUniversitaire": "2024-2025" },
+  { "NumApogee": "20210002", "nom": "Benhaddou",  "prenom": "Sara",    "filiere": "Génie Informatique", "anneeUniversitaire": "2024-2025" },
+  { "NumApogee": "20210003", "nom": "Zrikem",     "prenom": "Mohamed", "filiere": "Génie Informatique", "anneeUniversitaire": "2024-2025" },
+  { "NumApogee": "20210004", "nom": "Ouali",      "prenom": "Fatima",  "filiere": "IDSh",               "anneeUniversitaire": "2024-2025" },
+  { "NumApogee": "20210005", "nom": "Khalil",     "prenom": "Hamza",   "filiere": "IDSh",               "anneeUniversitaire": "2024-2025" },
+  { "NumApogee": "20210006", "nom": "Tazi",       "prenom": "Imane",   "filiere": "IDSh",               "anneeUniversitaire": "2024-2025" },
+  { "NumApogee": "20210007", "nom": "Moussaoui",  "prenom": "Amine",   "filiere": "Génie Civil",        "anneeUniversitaire": "2024-2025" },
+  { "NumApogee": "20210008", "nom": "Berrada",    "prenom": "Houda",   "filiere": "Génie Civil",        "anneeUniversitaire": "2024-2025" },
+  { "NumApogee": "20210009", "nom": "Lahcini",    "prenom": "Karim",   "filiere": "Génie Électrique",   "anneeUniversitaire": "2024-2025" },
+  { "NumApogee": "20210010", "nom": "Essalhi",    "prenom": "Nadia",   "filiere": "Génie Électrique",   "anneeUniversitaire": "2024-2025" }
+]

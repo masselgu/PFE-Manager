@@ -1,0 +1,14 @@
+filiere,title,description
+Génie Informatique,AI-based Student Scheduling System,Design and implement a machine learning model that optimizes class scheduling for students based on preferences and constraints
+Génie Informatique,Real-time Chat Application with Django,Build a full-stack real-time messaging app using Django Channels and WebSockets with a React frontend
+Génie Informatique,Smart Attendance System using Face Recognition,Develop an automated attendance system using computer vision and OpenCV to recognize student faces
+Génie Informatique,E-learning Platform for Moroccan Universities,Create a complete LMS (Learning Management System) with course management video streaming and quizzes
+Génie Informatique,Blockchain-based Academic Certificate Verification,Implement a decentralized system to issue and verify academic certificates using blockchain technology
+IDSh,Data Warehouse for University Analytics,Build a star-schema data warehouse to analyze student performance trends using SQL and Power BI dashboards
+IDSh,NLP-based Arabic Text Summarization,Develop a natural language processing model to automatically summarize Arabic academic documents
+IDSh,Predictive Analytics for Student Dropout,Use machine learning to predict and prevent student dropout risk based on academic and social factors
+IDSh,Business Intelligence Dashboard for Administration,Create an interactive BI dashboard for university administrators with KPIs and drill-down analytics
+Génie Civil,Smart Bridge Structural Health Monitoring,Deploy IoT sensors on bridge infrastructure and build a dashboard to monitor structural integrity in real-time
+Génie Civil,Green Building Energy Optimization,Model and simulate energy consumption patterns in university buildings and propose optimization strategies
+Génie Électrique,Solar Panel Efficiency Monitoring System,Design an embedded system to track photovoltaic panel output and send alerts when performance degrades
+Génie Électrique,Electric Vehicle Charging Station Controller,Build a smart charging controller for EV stations with load balancing and remote monitoring via mobile app

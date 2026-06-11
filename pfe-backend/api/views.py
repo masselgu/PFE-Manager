@@ -383,7 +383,6 @@ def _team_payload(team) -> dict:
         'filiere': team.filiere or '',
         'members': team.members or [],
         'encadrant': team.encadrant or '',
-        'status': team.status or '',
     }
 
 
@@ -892,7 +891,6 @@ class TeamViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
             return Response({'error': f'Team with name "{name}" already exists.'}, status=status.HTTP_400_BAD_REQUEST)
 
         filiere = data.get('filiere')
-        status_val = data.get('status', 'Forming')
         topic = data.get('topic', '')
         invited_emails = data.get('invited_emails', [])
         direct_members = data.get('direct_members', [])  # Admin-only: add without invitation
@@ -938,7 +936,6 @@ class TeamViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
                 owner=request.user,
                 name=name,
                 filiere=filiere,
-                status=status_val,
                 topic=topic,
                 members=members_list
             )
@@ -948,7 +945,6 @@ class TeamViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
             owner=request.user,
             name=name,
             filiere=filiere,
-            status=status_val,
             topic=topic,
             members=[leader_name]
         )
@@ -1085,7 +1081,10 @@ class TopicViewSet(IsOwnerOrAdminFilterMixin, viewsets.ModelViewSet):
         if not user.is_authenticated:
             return self.queryset.none()
 
-        visible_qs = self.queryset.all() if is_admin(user) else self.queryset.filter(is_hidden=False)
+        # Admins and chefs can see hidden topics (so they can show them back).
+        # Everyone else (students, encadrants) only sees visible topics.
+        can_see_hidden = is_admin(user) or is_chef_departement(user) or is_chef_filiere(user)
+        visible_qs = self.queryset.all() if can_see_hidden else self.queryset.filter(is_hidden=False)
 
         # Admin: see everything (including hidden)
         if is_admin(user):
@@ -1502,16 +1501,21 @@ class AnnouncementViewSet(viewsets.ModelViewSet):
     serializer_class = AnnouncementSerializer
 
     def get_queryset(self):
+        from django.utils import timezone
         user = self.request.user
         if not user.is_authenticated:
             return self.queryset.none()
+        # Auto-purge any expired announcements from the database
+        self.queryset.filter(expires_at__isnull=False, expires_at__lte=timezone.now()).delete()
+        # Return only non-expired announcements
+        active_qs = self.queryset.filter(models.Q(expires_at__isnull=True) | models.Q(expires_at__gt=timezone.now()))
         if is_admin(user):
-            return self.queryset.all()
+            return active_qs
         visible_ids = [
-            ann.pk for ann in self.queryset.all()
+            ann.pk for ann in active_qs
             if _announcement_visible_to_user(user, ann)
         ]
-        return self.queryset.filter(pk__in=visible_ids)
+        return active_qs.filter(pk__in=visible_ids)
 
     def create(self, request, *args, **kwargs):
         """Admin, Chef de Département, Chef de Filière, and Encadrants can publish announcements."""
