@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Page de garde — Projet de Fin d'Études</title>
+  <style>
+    :root {
+      --bleu: #1f3b73;
+      --bleu-clair: #3b82c4;
+      --gris: #4b5563;
+      --gris-clair: #e5e7eb;
+      --accent: #0ea5b7;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      background: #f1f5f9;
+      font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+      color: #1f2937;
+    }
+
+    /* Feuille A4 */
+    .page {
+      position: relative;
+      width: 210mm;
+      min-height: 297mm;
+      margin: 24px auto;
+      background: #ffffff;
+      padding: 26mm 22mm;
+      box-shadow: 0 10px 40px rgba(15, 23, 42, 0.18);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Liseré décoratif simple */
+    .page::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 14px;
+      background: linear-gradient(90deg, var(--bleu) 0%, var(--bleu-clair) 50%, var(--accent) 100%);
+    }
+    .page::after {
+      content: "";
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      height: 8px;
+      background: linear-gradient(90deg, var(--accent) 0%, var(--bleu-clair) 50%, var(--bleu) 100%);
+    }
+
+    /* En-tête : logo + établissement */
+    .entete {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 14px;
+    }
+
+    .logo {
+      width: 130px;
+      height: 130px;
+      object-fit: contain;
+    }
+
+    /* Placeholder de logo (s'affiche si l'image est absente) */
+    .logo-placeholder {
+      width: 130px;
+      height: 130px;
+      border: 2px dashed var(--gris-clair);
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      font-size: 11px;
+      color: #9ca3af;
+      line-height: 1.4;
+      padding: 8px;
+    }
+
+    .etablissement {
+      font-size: 15px;
+      color: var(--gris);
+      letter-spacing: 0.5px;
+    }
+
+    .filiere {
+      margin-top: 4px;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--bleu);
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+
+    .filiere-trait {
+      width: 90px;
+      height: 3px;
+      background: var(--accent);
+      border-radius: 3px;
+      margin: 2px auto 0;
+    }
+
+    /* Bloc central : titre du projet */
+    .corps {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 22px;
+    }
+
+    .type-projet {
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--gris);
+      letter-spacing: 2px;
+      text-transform: uppercase;
+    }
+
+    .titre-cadre {
+      border-top: 2px solid var(--bleu);
+      border-bottom: 2px solid var(--bleu);
+      padding: 26px 18px;
+      max-width: 90%;
+    }
+
+    .titre-projet {
+      font-size: 30px;
+      font-weight: 800;
+      color: var(--bleu);
+      line-height: 1.3;
+    }
+
+    .titre-projet .techno {
+      display: block;
+      margin-top: 8px;
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--accent);
+    }
+
+    /* Bloc intervenants */
+    .intervenants {
+      display: flex;
+      justify-content: space-between;
+      gap: 30px;
+      width: 100%;
+      max-width: 520px;
+      margin-top: 6px;
+    }
+
+    .bloc {
+      flex: 1;
+      text-align: left;
+    }
+
+    .bloc.droite { text-align: right; }
+
+    .bloc .label {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--gris);
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      margin-bottom: 6px;
+    }
+
+    .bloc .nom {
+      font-size: 16px;
+      font-weight: 600;
+      color: #111827;
+      line-height: 1.6;
+    }
+
+    /* Pied : date / année universitaire */
+    .pied {
+      text-align: center;
+      margin-top: auto;
+      padding-top: 20px;
+    }
+
+    .date {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--bleu);
+    }
+
+    .annee {
+      margin-top: 4px;
+      font-size: 14px;
+      color: var(--gris);
+    }
+
+    /* Impression PDF */
+    @media print {
+      html, body { background: #ffffff; }
+      .page {
+        margin: 0;
+        box-shadow: none;
+        width: auto;
+        min-height: auto;
+      }
+      @page { size: A4; margin: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <!-- EN-TÊTE -->
+    <header class="entete">
+      <!-- Remplacez "logo.png" par votre logo. Le cadre en pointillés s'affiche si l'image est absente. -->
+      <img
+        src="logo.png"
+        alt="Logo de l'établissement"
+        class="logo"
+        onerror="this.outerHTML='&lt;div class=&quot;logo-placeholder&quot;&gt;Insérez ici&lt;br&gt;votre logo&lt;br&gt;(logo.png)&lt;/div&gt;'"
+      />
+      <div class="etablissement">Royaume du Maroc</div>
+      <div>
+        <div class="filiere">Filière Génie Informatique</div>
+        <div class="filiere-trait"></div>
+      </div>
+    </header>
+
+    <!-- CORPS -->
+    <main class="corps">
+      <div class="type-projet">Projet de Fin d'Études</div>
+
+      <div class="titre-cadre">
+        <h1 class="titre-projet">
+          Application web pour la gestion des PFEs
+          <span class="techno">(Django)</span>
+        </h1>
+      </div>
+
+      <section class="intervenants">
+        <div class="bloc gauche">
+          <div class="label">Réalisé par</div>
+          <div class="nom">
+            Mohamed Amine Asselgui<br />
+            Saad Elhor
+          </div>
+        </div>
+        <div class="bloc droite">
+          <div class="label">Encadré par</div>
+          <div class="nom">R. Ait Daoud</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- PIED -->
+    <footer class="pied">
+      <div class="date">Date de soutenance : 15 juin 2026</div>
+      <div class="annee">Année universitaire 2025 — 2026</div>
+    </footer>
+  </div>
+</body>
+</html>
