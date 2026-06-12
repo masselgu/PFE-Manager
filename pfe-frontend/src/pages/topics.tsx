@@ -162,7 +162,8 @@ export default function TopicsPage() {
   const canSelectTopic = isStudent && myTeam && !teamHasTopic && academicStep === 3;
   // Only allow proposing during Step 2 (except admin who can always propose)
   const canPropose = isAdmin || ((isStudent || isEncadrant) && academicStep === 2);
-  const canAdd = isAdmin || ((isEncadrant || canManageTopics) && academicStep === 2);
+  // Chefs (canManageTopics) can add topics at any step; encadrants only during step 2
+  const canAdd = isAdmin || canManageTopics || (isEncadrant && academicStep === 2);
 
   // availableFilieres = filières shown in the filter bar
   // - Admin: all filières
@@ -465,7 +466,7 @@ export default function TopicsPage() {
                 <Plus className="h-4 w-4" /> Add Topic
               </button>
             )}
-            {isAdmin && (
+            {(isAdmin || canManageTopics) && (
               <button
                 type="button"
                 onClick={() => { setImportRows([]); setImportResult(null); setIsImportOpen(true); }}

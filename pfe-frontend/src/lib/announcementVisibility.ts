@@ -183,7 +183,7 @@ export function canManageAnnouncement(
 
 /** Filière filter: role-wide broadcasts only when "All"; team / My Teams scoped by filière. */
 export function announcementMatchesFiliereFilter(
-  announcement: { audience?: string; author?: string },
+  announcement: { audience?: string; author?: string; author_role?: string },
   filterFiliere: string,
   teams: TeamRef[]
 ): boolean {
@@ -192,6 +192,8 @@ export function announcementMatchesFiliereFilter(
   const nf = normStr(filterFiliere);
   const aud = normalizeAudience(announcement.audience || "");
 
+  // Admin global broadcasts always pass the filière filter — they're for everyone
+  if (GLOBAL_AUDIENCES.has(aud) && isAdminAuthor(announcement)) return true;
   if (GLOBAL_AUDIENCES.has(aud)) return false;
 
   const team = teams.find((t) => normStr(t.name || "") === normStr(aud));
