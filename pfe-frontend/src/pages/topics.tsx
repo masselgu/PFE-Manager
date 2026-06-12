@@ -49,10 +49,20 @@ export default function TopicsPage() {
   // Student's filière (auto-filter)
   const myFiliere = profile?.filiere || profile?.dept || "";
 
+  // Teacher/encadrant filières — used to restrict the filter bar
+  const teacherFilieres: string[] = isAdmin ? [] : Array.from(new Set([
+    ...(profile?.filieres || []),
+    ...(profile?.filiere ? [profile.filiere] : []),
+  ])).filter(Boolean);
+
+  const defaultFilter = isStudent
+    ? myFiliere
+    : (!isAdmin && teacherFilieres.length === 1 ? teacherFilieres[0] : "All");
+
   const [topics, setTopics] = useState<Topic[]>([]);
   const [myTeam, setMyTeam] = useState<{ id: number; name: string; topic?: string | null } | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>("available");
-  const [filterFiliere, setFilterFiliere] = useState(isStudent ? myFiliere : "All");
+  const [filterFiliere, setFilterFiliere] = useState(defaultFilter);
   const [academicStep, setAcademicStep] = useState<number>(1);
 
   // Form state
@@ -154,10 +164,18 @@ export default function TopicsPage() {
   const canPropose = isAdmin || ((isStudent || isEncadrant) && academicStep === 2);
   const canAdd = isAdmin || ((isEncadrant || canManageTopics) && academicStep === 2);
 
-  // availableFilieres = filières that have at least one topic (for filter bar highlighting)
-  // dbFilieres = all filières from the Filières admin page (used for form dropdowns)
-  const availableFilieres = dbFilieres.length > 0 ? dbFilieres
+  // availableFilieres = filières shown in the filter bar
+  // - Admin: all filières
+  // - Teacher/encadrant: only their own filière(s)
+  // - dbFilieres: all filières from DB (used for form dropdowns, never restricted)
+  const allFilieres = dbFilieres.length > 0 ? dbFilieres
     : Array.from(new Set(topics.map(t => t.filiere).filter(Boolean))).sort();
+  const availableFilieres = (!isAdmin && teacherFilieres.length > 0)
+    ? allFilieres.filter(f => teacherFilieres.some(tf =>
+        f.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim() ===
+        tf.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+      ))
+    : allFilieres;
 
   // --- CRUD Handlers ---
   function openAdd() {
@@ -502,11 +520,13 @@ export default function TopicsPage() {
         <div className="mb-5 flex flex-wrap items-center gap-3">
           <label className="text-sm font-semibold text-dashboard-foreground">Filière:</label>
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setFilterFiliere("All")}
-              className={`rounded-full border px-3 py-1 text-xs font-medium transition ${filterFiliere === "All" ? "border-primary bg-primary text-primary-foreground" : "border-border bg-surface text-muted-foreground hover:text-foreground"}`}
-            >All</button>
+            {(isAdmin || teacherFilieres.length !== 1) && (
+              <button
+                type="button"
+                onClick={() => setFilterFiliere("All")}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition ${filterFiliere === "All" ? "border-primary bg-primary text-primary-foreground" : "border-border bg-surface text-muted-foreground hover:text-foreground"}`}
+              >All</button>
+            )}
             {availableFilieres.map(f => (
               <button
                 key={f} type="button"

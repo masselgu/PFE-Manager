@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
 import {
-  Shield, Upload, Users, FileText, Calendar, BarChart3,
+  Shield, Users, FileText, Calendar, BarChart3,
   CheckCircle2, Clock, AlertCircle, BookOpen,
   ChevronRight, RefreshCw, X, Check,
   GraduationCap, UserCheck, Building2, Megaphone, Search as SearchIcon,
@@ -22,9 +22,8 @@ import type React from "react";
 import { UserProfileModal } from "@/components/pfe/UserProfileModal";
 import { loadUserDirectory, resolveUserProfile, type DirectoryUser } from "@/lib/userDirectory";
 
-type AdminTab = "overview" | "import" | "directory" | "moderation" | "encadrants";
+type AdminTab = "overview" | "directory" | "moderation" | "encadrants";
 
-type ImportResult = { created: number; updated: number; errors: { row: number; reason: string }[]; message?: string } | null;
 type EncadrantTeam = { id: number; name: string; filiere: string; members: string[]; topic: string; encadrant: string };
 type WhitelistEntry = { id: number; full_name: string; email: string; role: string; responsibilities: string[]; is_active: boolean; code_apogee?: string; filiere?: string };
 type TopicItem = { id: number; title: string; status: string; proposer: string; filiere: string };
@@ -33,7 +32,6 @@ type TeamItem = { id: number; name: string; encadrant?: string; supervisor?: str
 
 const TAB_LABELS: Record<AdminTab, string> = {
   overview: "Overview",
-  import: "Import students",
   directory: "User lookup",
   moderation: "Topics & defenses",
   encadrants: "Teachers & teams",
@@ -94,19 +92,6 @@ function SectionCard({
   );
 }
 
-function parseCSVLine(line: string): string[] {
-  const result: string[] = [];
-  let current = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') { inQuotes = !inQuotes; continue; }
-    if (ch === "," && !inQuotes) { result.push(current.trim()); current = ""; continue; }
-    current += ch;
-  }
-  result.push(current.trim());
-  return result;
-}
 
 export default function AdminPage() {
   const { profile } = useUser();
@@ -125,11 +110,6 @@ export default function AdminPage() {
   const [whitelist, setWhitelist] = useState<WhitelistEntry[]>([]);
   const [registeredCount, setRegisteredCount] = useState({ students: 0, teachers: 0 });
 
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [importing, setImporting] = useState(false);
-  const [importResult, setImportResult] = useState<ImportResult>(null);
-  const [csvPreview, setCsvPreview] = useState<Record<string, string>[]>([]);
-  const [csvFileName, setCsvFileName] = useState("");
 
   const [lookupQuery, setLookupQuery] = useState("");
   const [lookupResults, setLookupResults] = useState<WhitelistEntry[]>([]);
@@ -274,77 +254,6 @@ export default function AdminPage() {
     return () => clearTimeout(t);
   }, [lookupQuery, whitelist]);
 
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setCsvFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const text = ev.target?.result as string;
-      const lines = text.trim().split("\n").filter(Boolean);
-      if (lines.length < 2) {
-        toast.error("CSV must have a header row and at least one data row.");
-        return;
-      }
-      const headers = parseCSVLine(lines[0]);
-      const rows = lines.slice(1).map((line) => {
-        const values = parseCSVLine(line);
-        const obj: Record<string, string> = {};
-        headers.forEach((h, i) => {
-          obj[h.toLowerCase().replace(/\s+/g, "_")] = values[i] || "";
-        });
-        return obj;
-      });
-      setCsvPreview(rows.slice(0, 5));
-      setImportResult(null);
-    };
-    reader.readAsText(file);
-  }
-
-  async function handleImport() {
-    const file = fileRef.current?.files?.[0];
-    if (!file) {
-      toast.error("Please select a CSV file first.");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-      const text = ev.target?.result as string;
-      const lines = text.trim().split("\n").filter(Boolean);
-      const headers = parseCSVLine(lines[0]);
-      const rows = lines.slice(1).map((line) => {
-        const values = parseCSVLine(line);
-        const obj: Record<string, string> = {};
-        headers.forEach((h, i) => { obj[h.toLowerCase().replace(/\s+/g, "_")] = values[i] || ""; });
-        return obj;
-      });
-
-      const students = rows.map((r) => ({
-        full_name: r["full_name"] || r["nom"] || r["name"] || "",
-        email: r["email"] || "",
-        code_apogee: r["code_apogee"] || r["apogee"] || r["code"] || "",
-        filiere: r["filiere"] || r["filière"] || "",
-        department: r["department"] || r["departement"] || r["département"] || "",
-      }));
-
-      setImporting(true);
-      try {
-        const result = await fetchFromApi("/auth/whitelist/import/", {
-          method: "POST",
-          body: JSON.stringify(students),
-        });
-        setImportResult(result);
-        toast.success(result.message || "Import complete");
-        await loadData(true);
-        setActiveTab("directory");
-      } catch (err: any) {
-        toast.error(err.message || "Import failed.");
-      } finally {
-        setImporting(false);
-      }
-    };
-    reader.readAsText(file);
-  }
 
   async function loadEncadrantTeams(name: string) {
     setSelectedEncadrant(name);
@@ -590,116 +499,6 @@ export default function AdminPage() {
             </div>
           )}
 
-          {activeTab === "import" && (
-            <SectionCard title="Import students (CSV)" icon={Upload} iconColor="text-chart-3" className="max-w-3xl">
-              <p className="mb-4 text-sm text-muted-foreground">
-                Bulk-add students to the whitelist. Required columns:{" "}
-                <code className="rounded bg-secondary px-1.5 py-0.5 text-xs">
-                  full_name, email, code_apogee, filiere, department
-                </code>
-                . Manage individuals on the{" "}
-                <Link to="/users" className="text-chart-3 underline-offset-2 hover:underline">
-                  Users
-                </Link>{" "}
-                page.
-              </p>
-
-              <div
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => e.key === "Enter" && fileRef.current?.click()}
-                className="mb-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-secondary/20 py-10 cursor-pointer hover:border-chart-3/50 hover:bg-secondary/40 transition"
-                onClick={() => fileRef.current?.click()}
-              >
-                <Upload className="h-9 w-9 text-muted-foreground mb-2" />
-                <p className="text-sm font-medium">
-                  {csvFileName || "Click to select a CSV file"}
-                </p>
-                <p className="text-xs text-muted-foreground mt-1">.csv only</p>
-                <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={handleFileChange} />
-              </div>
-
-              {csvPreview.length > 0 && (
-                <div className="mb-4 overflow-hidden rounded-lg border border-border">
-                  <p className="bg-secondary/50 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Preview (first 5 rows)
-                  </p>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs">
-                      <thead className="bg-secondary/30">
-                        <tr>
-                          {Object.keys(csvPreview[0]).map((k) => (
-                            <th key={k} className="px-3 py-2 text-left font-medium text-muted-foreground whitespace-nowrap">
-                              {k}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border/60">
-                        {csvPreview.map((row, i) => (
-                          <tr key={i}>
-                            {Object.values(row).map((v, j) => (
-                              <td key={j} className="px-3 py-2 font-mono whitespace-nowrap">
-                                {v || "—"}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={handleImport}
-                disabled={importing || csvPreview.length === 0}
-                className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-lg bg-foreground px-6 py-2.5 text-sm font-medium text-background hover:bg-foreground/90 disabled:opacity-50 transition"
-              >
-                {importing ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin" /> Importing…
-                  </>
-                ) : (
-                  <>
-                    <Upload className="h-4 w-4" /> Import students
-                  </>
-                )}
-              </button>
-
-              {importResult && (
-                <div className="mt-5 rounded-lg border border-success/30 bg-success/5 p-4 space-y-3">
-                  <p className="flex items-center gap-2 text-sm font-semibold text-success">
-                    <CheckCircle2 className="h-4 w-4" /> Import complete
-                  </p>
-                  <div className="grid grid-cols-3 gap-2 text-center">
-                    <div className="rounded-lg bg-success/10 p-2">
-                      <p className="text-lg font-bold text-success">{importResult.created}</p>
-                      <p className="text-xs text-muted-foreground">Created</p>
-                    </div>
-                    <div className="rounded-lg bg-chart-3/10 p-2">
-                      <p className="text-lg font-bold text-chart-3">{importResult.updated}</p>
-                      <p className="text-xs text-muted-foreground">Updated</p>
-                    </div>
-                    <div className="rounded-lg bg-destructive/10 p-2">
-                      <p className="text-lg font-bold text-destructive">{importResult.errors.length}</p>
-                      <p className="text-xs text-muted-foreground">Errors</p>
-                    </div>
-                  </div>
-                  {importResult.errors.length > 0 && (
-                    <div className="max-h-32 overflow-y-auto rounded-lg bg-destructive/10 p-2 space-y-1">
-                      {importResult.errors.map((e) => (
-                        <p key={e.row} className="text-xs text-destructive">
-                          Row {e.row}: {e.reason}
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </SectionCard>
-          )}
 
           {activeTab === "directory" && (
             <div className="grid gap-5 lg:grid-cols-3">

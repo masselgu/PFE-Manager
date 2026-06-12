@@ -92,6 +92,13 @@ export default function AnnouncementsPage() {
   const canManageAnns = isAdmin || isTeacher;
   const canManageScopedAnns = canManageScoped(profile?.role, profile?.responsibilities);
 
+  // Auto-select teacher's filière if they only belong to one
+  const profileFilieres = isAdmin ? [] : [...new Set([
+    ...(profile?.filieres || []),
+    ...(profile?.filiere ? [profile.filiere] : []),
+  ])].filter(Boolean);
+  const defaultFiliere = !isAdmin && profileFilieres.length === 1 ? profileFilieres[0] : "All";
+
   const [anns, setAnns] = useState<any[]>([]);
   const [open, setOpen] = useState(false);
   const [editA, setEditA] = useState<any | null>(null);
@@ -101,7 +108,7 @@ export default function AnnouncementsPage() {
   const [teamsList, setTeamsList] = useState<any[]>([]);
   const [teacherOwnTeams, setTeacherOwnTeams] = useState<any[]>([]);
   const [filieres, setFilieres] = useState<string[]>([]);
-  const [filterFiliere, setFilterFiliere] = useState("All");
+  const [filterFiliere, setFilterFiliere] = useState(defaultFiliere);
   const [filterTeam, setFilterTeam] = useState("All");
 
   useEffect(() => {

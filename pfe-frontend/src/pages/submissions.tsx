@@ -89,8 +89,14 @@ export default function SubmissionsPage() {
   const canManageSubs = canManageScoped(profile?.role, profile?.responsibilities);
   const canReview = isAdmin || isTeacher;
 
+  const profileFilieres = isAdmin ? [] : [...new Set([
+    ...(profile?.filieres || []),
+    ...(profile?.filiere ? [profile.filiere] : []),
+  ])].filter(Boolean);
+  const defaultFiliere = !isAdmin && profileFilieres.length === 1 ? profileFilieres[0] : "All";
+
   const [subs, setSubs] = useState<Submission[]>([]);
-  const [filterFiliere, setFilterFiliere] = useState("All");
+  const [filterFiliere, setFilterFiliere] = useState(defaultFiliere);
   const [filterTeam, setFilterTeam] = useState("All");
   const [addOpen, setAddOpen] = useState(false);
   const [reviewSub, setReviewSub] = useState<Submission | null>(null);

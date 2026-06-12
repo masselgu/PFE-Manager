@@ -141,8 +141,12 @@ export function canSeeAnnouncement(
     if (myTeamName && aud === myTeamName) {
       return true;
     }
+    // "All Users" or "Students" from an encadrant: show if it's their encadrant
+    // OR if the student has no team yet (broadcast announcements should still reach them)
     if (aud === "All Users" || aud === "Students") {
-      return encadrant !== "" && authorNorm === encadrant;
+      if (encadrant !== "" && authorNorm === encadrant) return true;
+      if (!ctx.myTeam && isEncadrantAuthor(author, ctx.allTeams)) return true;
+      return false;
     }
     return false;
   }

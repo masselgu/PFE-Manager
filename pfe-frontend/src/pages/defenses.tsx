@@ -30,8 +30,14 @@ export default function DefensesPage() {
   const isChef = isChefFiliere || isChefDept;
   const canManageDefenses = canManageScoped(profile?.role, profile?.responsibilities);
 
+  const profileFilieres = isAdmin ? [] : [...new Set([
+    ...(profile?.filieres || []),
+    ...(profile?.filiere ? [profile.filiere] : []),
+  ])].filter(Boolean);
+  const defaultFiliere = !isAdmin && profileFilieres.length === 1 ? profileFilieres[0] : "All";
+
   const [defenses, setDefenses] = useState<Defense[]>([]);
-  const [filterFiliere, setFilterFiliere] = useState("All");
+  const [filterFiliere, setFilterFiliere] = useState(defaultFiliere);
   const [filterTeam, setFilterTeam] = useState("All");
   const [schedOpen, setSchedOpen] = useState(false);
   const [preTeam, setPreTeam]   = useState("");

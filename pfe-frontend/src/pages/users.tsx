@@ -1,11 +1,10 @@
 import { useState, useEffect, useMemo } from "react";
-import { Link } from "react-router-dom";
 import { DashboardLayout, PageTitle } from "@/components/pfe/DashboardLayout";
 import { ConfirmDialog } from "@/components/pfe/Modal";
 import {
   Shield, Trash2, Pencil, X, Check, ChevronDown, Search,
   UserCheck, UserX, BookOpen, Users, GraduationCap, Crown,
-  ChevronLeft, ChevronRight, Upload,
+  ChevronLeft, ChevronRight,
 } from "lucide-react";
 import { toast } from "sonner";
 import { fetchFromApi, asApiList } from "@/api";
@@ -424,12 +423,6 @@ export default function UsersPage() {
         <span className="rounded-full bg-destructive/10 px-3 py-1 text-xs font-medium text-destructive">
           Admins: <strong>{counts.Admin}</strong>
         </span>
-        <Link
-          to="/admin"
-          className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-chart-3/40 bg-chart-3/10 px-3 py-1 text-xs font-semibold text-chart-3 hover:bg-chart-3/20 transition"
-        >
-          <Upload className="h-3 w-3" /> Bulk import (CSV) in Admin Panel
-        </Link>
       </div>
 
       {/* Role tabs */}
